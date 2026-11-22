@@ -73,6 +73,22 @@
                 "LRE_BUILD_ENGINE_ASSETS": "ON",
                 "LRE_TOOLS_USE_BUNDLED_ASSIMP": "ON"
             }   
+        },
+        {
+            "name": "sdk-debug-macOS",
+            "displayName": "Debug -- Only Dynamic Lib for macOS",
+            "generator": "Unix Makefiles",
+            "binaryDir": "${sourceDir}/build/sdk-debug",
+            "installDir": "${sourceDir}/dist/LynxSDK-macOS-debug",
+            "toolchainFile": "${sourceDir}/toolchains/macos.toolchain.cmake",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "LYNX_OPTIMIZED_BUILD_FLAGS": "OFF",
+                "CMAKE_OSX_ARCHITECTURES": "arm64;x86_64",
+                "LRE_BUILD_GAME_PROJECT": "OFF",
+                "LRE_BUILD_ENGINE_ASSETS": "ON",
+                "LRE_TOOLS_USE_BUNDLED_ASSIMP": "ON"
+            }   
         }
     ],
     "buildPresets": [
@@ -115,6 +131,23 @@
             "targets": [
                 "install"
             ]
+        },
+        {
+            "name" : "sdk-debug-macos-build",
+            "displayName": "Build LynxSDK -- Debug",
+            "configurePreset": "sdk-debug-macOS",
+            "targets": [
+                "lre_workspace"
+            ],
+            "jobs": 7
+        },
+        {
+            "name": "sdk-debug-macos-install",
+            "displayName": "Install LynxSDK -- Debug",
+            "configurePreset": "sdk-debug-macOS",
+            "targets": [
+                "install"
+            ]
         }
     ],
     "workflowPresets": [
@@ -133,6 +166,24 @@
                 {
                     "type": "build",
                     "name": "sdk-macos-install"
+                }
+            ]
+        },
+        {
+            "name": "install-sdk-macOS-debug",
+            "displayName": "Debug -- Only Dynamic Lib for macOS",
+            "steps": [
+                {
+                    "type": "configure",
+                    "name": "sdk-debug-macOS"
+                },
+                {
+                    "type": "build",
+                    "name": "sdk-debug-macos-build"
+                },
+                {
+                    "type": "build",
+                    "name": "sdk-debug-macos-install"
                 }
             ]
         }

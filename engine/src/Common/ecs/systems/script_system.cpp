@@ -23,6 +23,7 @@ namespace lynx::ecs::systems {
         lynx::engine::api::CameraAPI::Init(engineContext);
         lynx::engine::api::RenderingAPI::Init(engineContext);
 
+        lynx::engine::api::CameraAPI::GetMainCameraPointer();
 
         for(auto const& entity: entities){
             auto scriptComponent = p_coordinator->getComponent<lynx::ecs::components::ScriptingBridgeComponent>(entity);
@@ -41,7 +42,9 @@ namespace lynx::ecs::systems {
     void ScriptingSystem::Update() {
         //Primero hacemos binding si es necesario en el main thread
         auto* scriptComponentArray = p_coordinator->getComponentArray<lynx::ecs::components::ScriptingBridgeComponent>();
+        lynx::engine::api::CameraAPI::GetMainCameraPointer();
 
+        //Ejecutamos el Init() de los scripts que se hayan instanciado durante el ultimo frame, incluido los cargados al iniciar el juego de un escena.
         for(const auto& entity: entities) {
             auto* scriptComp = scriptComponentArray->getData(entity);
 
@@ -73,8 +76,6 @@ namespace lynx::ecs::systems {
             size_t numThreads = p_jobSystem->AvailableThreads();
             size_t chunkSize = (total + numThreads - 1) / numThreads;
             size_t numChunks = (total + chunkSize - 1) / chunkSize;
-
-            lynx::engine::api::CameraAPI::GetMainCameraPointer();
 
             {
                 lynx::time::ScopedTimer timer("Scripting Update method -- Paralelized execution");

@@ -268,6 +268,11 @@ namespace lynx{
                 system->Init(engineContext.get());
         }
 
+        //Hacemos un Update en estos sistemas ya que calculan variables críticas que deberían estar disponibles al iniciar los script como las matrices de posición y cámara.
+        for(auto& system : engineContext->p_coordinator->getSystemsByPhase(lynx::ecs::SystemPhase::PreRender)){
+                system->Update();
+        }
+
         /*
         engineContext->p_transformSystem->Init(engineContext.get());
         //Inicializamos los scripts.

@@ -156,6 +156,8 @@ if(TARGET lre_game_assets)
     add_dependencies(lre_workspace lre_game_assets)
 endif()
 
+install(FILES "${LRE_WORKSPACE_ROOT}/LICENSE" DESTINATION "share/lynx")
+
 install(CODE "
     execute_process(
         COMMAND \"${CMAKE_COMMAND}\" --install \"${CMAKE_BINARY_DIR}/lre_tools/build\"

@@ -1,14 +1,14 @@
 {
     "project": {
-        "name": "Lemon's Conspiracy",
+        "name": "Lynx Test Project",
         "developer": "Scardivar's Games",
-        "identifier": "com.scardivargames.lemonsconspiracy",
+        "identifier": "com.scardivargames.lynxtestproject",
         "version": "0.0.1",
         "initialScene": 1
     },
 
     "window": {
-        "title": "Lemon's Conspiracy",
+        "title": "Lynx Test Project",
         "width": 800,
         "height": 600,
         "framerate": 120,

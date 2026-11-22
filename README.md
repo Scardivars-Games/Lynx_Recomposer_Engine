@@ -1,151 +1,97 @@
-# Lynx Recomposer Engine (LYNX)
+# Lynx Recomposer Engine
 
-Lynx Recomposer Engine (LYNX) es un motor de videojuegos escrito en C++ moderno (C++23) orientado a crear juegos
-visualmente impactantes aprovechando eficientemente CPU y GPU. El motor prioriza APIs gráficas modernas (Metal, Vulkan,
-DirectX 12) y mantiene compatibilidad con APIs legadas (OpenGL, DirectX 11 cuando sea posible).
+Lynx Recomposer Engine (LRE) is a C++23 game engine developed by Owen Daniel Fernández Chacón and published under the name Scardivar's Games. This repository contains the engine, its asset processing tools, and **Lynx Test Project**, the sample game included in the workspace.
 
-For now, this repository is intended for internal use by Scardivar's Games. It may be released as open source in the
-future once it is stable and validated with an internal launch.
-
-Nota: Actualmente la lógica del motor y del juego están mezcladas; en el futuro se separarán.
-
----
-
-## Overview
-
-- Language: C++23 (Clang/AppleClang)
-- Build system: CMake (>= 3.20), generates Xcode projects
-- Platforms: macOS and iOS (Apple ecosystem focus)
-- Graphics backend: Metal on Apple platforms (with plans for Vulkan/DirectX)
-- External tools (built as part of the build):
-  - `ILEN_METAL_COMPILER`: compila y empaqueta shaders de Metal
-  - `ILEN_FILE_BINARIZATION`: organiza y binariza assets del proyecto
-
-### Entry points
-- Desktop (macOS): `src/main.cpp` contiene `int main()` (excluido en iOS via `#if !TARGET_OS_IOS`).
-- iOS: punto de entrada en Objective‑C++ dentro de `src/Platform/iOS` (administrado por Xcode/CMake). 
+The engine uses an entity-component system (ECS) for transforms, cameras, rendering, gameplay scripts, and 2D physics. Game code uses the `lynx_public` headers to work with entities, scenes, input, rendering, and physics.
 
 ## Requirements
 
-- macOS con Xcode instalado
-  - Xcode 14+ recomendado (AppleClang con soporte C++23)
-  - macOS SDK y/o iOS SDK
-- CMake 3.20 o superior
-- Soporte de Metal (hardware y sistema operativo compatibles)
-- Repositorio `external/ilen-modules` presente (forma parte del repo como carpeta externa)
+- Git and CMake 4.0 or later.
+- For macOS, iOS, and tvOS, select Xcode as the active developer directory and install the target SDKs and Metal toolchain. Run `xcrun --sdk macosx -f metal` to check that Xcode can locate the shader compiler.
+- Fetch the tool dependencies from the repository root with `git submodule update --init --recursive`. These include Assimp, ASTC Encoder, and BC7. CMake uses a system installation of Assimp when available. Set `LRE_TOOLS_USE_BUNDLED_ASSIMP=ON` to build the bundled version.
 
-> Nota: `ilen-modules` se construye como `ExternalProject` durante la configuración/compilación.
+## Build and run on macOS
 
-## Quick start
+Run these commands from the repository root.
 
-Clonar el repositorio y generar el proyecto de Xcode con los scripts provistos.
-
-- macOS:
-  ```bash
-  ./compile-macOS.sh
-  # Abre el proyecto generado (build-macOS) en Xcode y compila/ejecuta
-  ```
-
-- iOS (device/OS64):
-  ```bash
-  ./compile-ios.sh
-  # El script crea/reutiliza el XCFramework y genera el proyecto de la app.
-  ```
-
-### Engine precompilado para iOS
-
-El engine se distribuye como un XCFramework estático con una slice `arm64` para
-iPhone/iPad y una slice universal `arm64+x86_64` para Simulator:
-
-```bash
-./build-ios-xcframework.sh Release
+```sh
+git submodule update --init --recursive
+cmake -S . -B build/macos-debug -G "Unix Makefiles" \
+  -DCMAKE_TOOLCHAIN_FILE=toolchains/macos.toolchain.cmake \
+  -DCMAKE_BUILD_TYPE=Debug
+cmake --build build/macos-debug --target lre_workspace --parallel
+open "build/macos-debug/project/Lynx Test Project.app"
 ```
 
-El resultado queda en
-`dist/ios/Release/LynxRecomposer.xcframework`. Para que otro proyecto CMake lo
-consuma sin recompilar el engine, configura `LRE_ENGINE_XCFRAMEWORK` con esa
-ruta. `compile-ios.sh` ya realiza esa configuración automáticamente.
+The `lre_workspace` target builds the engine library, the game, and their assets. To build and debug in Xcode, run `./compile-macOS.sh` and open `build-macOS/LynxRecomposerEngineDevelopmentWorkspace.xcodeproj`. Select the `lre_game_project` scheme and choose the run configuration in Xcode. Set `LYNX_OPTIMIZED_BUILD_FLAGS=ON` to enable the engine's additional optimization flags for Release builds.
 
-También puedes usar CMake manualmente:
-```bash
-# macOS
-cmake -S . -B build-macOS -G Xcode -DCMAKE_TOOLCHAIN_FILE=toolchains/macos.toolchain.cmake
-cmake --build build-macOS --config Debug
+## Platforms
 
-# iOS (ejemplo para arm64/OS)
-cmake -S . -B build-ios -G Xcode -DCMAKE_TOOLCHAIN_FILE=toolchains/ios.toolchain.cmake -DPLATFORM=OS64
-cmake --build build-ios --config Debug
+| Target | Build status |
+| --- | --- |
+| macOS | Uses Metal and packages the game as `Lynx Test Project.app`. |
+| iOS | Uses Metal. Run `./compile-ios.sh` to generate an Xcode project for a device or simulator. |
+| tvOS | Uses Metal. Run `./compile-tvOS.sh` to generate an Xcode project for Apple TV or a simulator. |
+| Linux | Includes a Vulkan renderer and XCB platform code. Configuration requires Vulkan, pkg-config, and the `xcb`, `xcb-ewmh`, and `xcb-icccm` modules. `compile-linux.sh` configures x86_64 and arm64 targets. The workspace asset pipeline still configures its host tools with the macOS toolchain. |
+| Windows | CMake includes a toolchain and platform settings. The engine's source selection still lacks a Windows platform implementation. |
+
+The iOS and tvOS scripts create or reuse a static engine XCFramework at `dist/ios/<configuration>/LynxRecomposer.xcframework` or `dist/tvOS/<configuration>/LynxRecomposer.xcframework`. Each XCFramework includes an arm64 device slice and an arm64/x86_64 simulator slice. Open the generated project at the path printed by the script. In Xcode, select the `lre_game_project` scheme, the intended destination, and the same build configuration you chose in the script. Configure signing to run on a physical device.
+
+## Repository layout
+
+| Path | Contents |
+| --- | --- |
+| [`engine/`](engine/) | Engine library, internal headers in `include/lynx/`, and the game-facing API in `include/lynx_public/`. |
+| [`engine/src/`](engine/src/) | Shared implementation in `Common/`, OS integration in `Platform/`, and graphics backends in `Renderer/`. |
+| [`engine/project_data/`](engine/project_data/) | Built-in engine assets and their manifest. |
+| [`project/`](project/) | Source, configuration, and assets for Lynx Test Project. Entry points are under `platform/desktop/`, `platform/iOS/`, and `platform/tvOS/`. |
+| [`external/lre_modules/`](external/lre_modules/) | Tools for component reflection, asset and scene conversion, shader compilation, and scene editing. |
+| [`toolchains/`](toolchains/) | CMake toolchain files for each target. |
+| [`roadmap/`](roadmap/) | Development plans and outstanding tasks. |
+
+## Game configuration and asset pipeline
+
+The project configuration defines the app metadata, initial scene ID, window settings, and graphics, physics, and ECS settings. CMake uses those values to generate `game/runtime_options.h`. Game code lives in `project/src/` and `project/include/`. Editable scenes use the `.meta_lynxscene` extension. [Project configuration](project/project.lynxproject) · [Scene files](project/project_data/scenes/)
+
+1. `lre_tools` builds the host tools through CMake's `ExternalProject` and places the executables in `<build>/lre_tools/bin/`.
+2. `lre_engine_assets` generates the engine component schema and processes the built-in assets into `<build>/lre_generated/engine_assets/<target>/`. On Apple platforms, `LYNX_RE_METAL_COMPILER` compiles shaders for the target SDK.
+3. `lre_game_reflection` uses the engine schema and game source to generate the project schema and `generated_serializers.inl`.
+4. `lre_game_assets` combines engine and game assets. `LYNX_RE_FILE_BINARIZER` and `LYNX_RE_SCENE_BINARIZER` generate runtime data in `<build>/project/compiled_assets/<target>/`. On Apple platforms, `lre_game_project` packages that data in the app bundle.
+
+## macOS SDK
+
+```sh
+./install-sdk.sh
 ```
 
-## Running
+The script builds the Release engine for the host Mac's architecture and installs the SDK in `dist/LynxSDK-macos-<architecture>-release/`. Pass an installation directory as the first argument to override the default. The SDK includes the engine library, headers, tools, component schema, asset manifest, and precompiled assets.
 
-- macOS: Al compilar, CMake genera un bundle `ilen-engine.app`. Puedes ejecutarlo desde Xcode (Run) o desde Finder.
-  - En carpetas de ejemplo de CMake (p. ej., `cmake-build-debug` o `build-macOS`), el bundle residirá en el directorio de productos de Xcode.
-- iOS: Ejecutar desde Xcode en un dispositivo o simulador.
+To use the SDK from another CMake project, add its installation directory to `CMAKE_PREFIX_PATH`, call `find_package(LynxRecomposerEngine CONFIG REQUIRED)`, and link against `Lynx::Engine`. To include Slang in the SDK, set `LRE_SLANG_DIR` to a macOS Slang distribution containing `bin/slangc` and its libraries.
 
-## Assets pipeline
+## Tests and benchmark
 
-Durante el `POST_BUILD`:
-- `ILEN_FILE_BINARIZATION` procesa assets del repositorio (`assets/`) y genera/binariza datos en `.ilen-bin-data`.
-- En macOS, los datos se copian a `Resources/` del bundle; en iOS, a `assets/` dentro del paquete de la app.
-- `ILEN_METAL_COMPILER` compila shaders de Metal para el SDK objetivo (`--sdk macosx` o `--sdk iphoneos`).
+The engine has standalone checks for concurrency, scene loading, and 2D collision detection. CMake exposes a target for the 2D physics broad-phase benchmark. [Test sources](engine/tests/)
 
-Si `.ilen-bin-data` no existe, CMake la crea en la primera compilación en macOS.
-
-## Project structure (high level)
-
-- `src/` – código fuente del motor y ejemplos
-  - `Common/` – lógica compartida (core, ecs, graphics, resources, window)
-  - `Renderer/Metal/` – integración de Metal (ObjC++)
-  - `Platform/` – código específico de plataforma (`apple/`, `macOS/`, `iOS/`)
-  - `Examples/` – ejemplos de uso (si aplica)
-- `include/` – headers públicos/compartidos (`ilen/`, `ilen-game/`, etc.)
-- `assets/` – modelos, materiales, shaders y texturas
-- `external/ilen-modules/` – herramientas y módulos externos construidos por CMake
-- `toolchains/` – toolchains CMake para macOS/iOS
-- `compile-macOS.sh`, `compile-ios.sh` – scripts para generar proyectos de Xcode
-
-## CMake configuration highlights
-
-- Proyecto: `project(ilen-engine LANGUAGES CXX OBJCXX VERSION 0.0.1)`
-- Estándar: `CMAKE_CXX_STANDARD 23`
-- Flags de compilación condicionales:
-  - macOS (desktop): `ILEN_DESKTOP=1; ILEN_MACOS=1; ILEN_SOURCES_FOLDER="<repo_root>"`
-  - iOS (mobile): `ILEN_MOBILE=1; ILEN_IOS=1`
-- Post-build comunes: ejecución de `ILEN_FILE_BINARIZATION`
-- Apple-only:
-  - Enlace a frameworks: Metal, MetalKit, Cocoa (macOS) o UIKit+Foundation+QuartzCore (iOS)
-  - Compilación de shaders con `ILEN_METAL_COMPILER` según SDK
-
-## Scripts
-
-- `compile-macOS.sh`
-  - Genera proyecto Xcode en `build-macOS` usando `toolchains/macos.toolchain.cmake`.
-- `compile-ios.sh`
-  - Genera proyecto Xcode en `build-ios` usando `toolchains/ios.toolchain.cmake` y `-DPLATFORM=OS64`.
-
-## Environment variables
-
-No se requieren variables de entorno obligatorias detectadas.
-
-- TODO: Documentar variables de entorno si las herramientas externas (`ilen-modules`) soportan configuración adicional.
-
-## Tests
-
-No se encontraron pruebas automatizadas en el repositorio.
-
-- TODO: Añadir y documentar una estrategia de testing (por ejemplo, tests de unidad para módulos `core`, `maths` y pruebas de integración para render/ventana).
+```sh
+cmake -S . -B build/physics-benchmark \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DLRE_BUILD_GAME_PROJECT=OFF \
+  -DLRE_BUILD_ENGINE_ASSETS=OFF \
+  -DLRE_BUILD_PHYSICS_BENCHMARKS=ON
+cmake --build build/physics-benchmark --target lre_physics_broadphase_benchmark
+./build/physics-benchmark/engine/lre_physics_broadphase_benchmark
+```
 
 ## Troubleshooting
 
-- La generación de `ilen-modules` ocurre como `ExternalProject`. Si falla:
-  - Asegúrate de que Xcode y los SDKs correspondientes estén instalados y seleccionados (`xcode-select -p`).
-  - Verifica que `external/ilen-modules` exista y sea accesible.
-  - Limpia la carpeta de build y reconfigura: `rm -rf build-macOS && ./compile-macOS.sh`.
-- Problemas con shaders: confirma que `ILEN_METAL_COMPILER` se generó en `ILEN_MODULES/executable/<config>/`.
+- If CMake reports `Invalid workflow step "sdk-macos-build"`, use the direct commands above. The Release SDK workflow references build and install presets under different names from those declared in `CMakePresets.json`.
+- If `lre_tools_build` fails, check that the submodules are initialized and inspect the configure and build logs in `<build>/lre_tools_build-prefix/src/lre_tools_build-stamp/`.
+- If shaders fail to compile for iOS or tvOS, confirm that Xcode has the selected target SDK and that `xcrun` can locate the Metal toolchain.
 
-## License
+## License and upstream development
 
-Para uso exclusivo de Scardivar's Games por ahora. No se encontró archivo de licencia en el repositorio.
+Owen Daniel Fernández Chacón adopted the MIT License for Lynx Recomposer Engine on **November 22, 2026**. The license covers all original engine code, assets, and documentation created before, on, or after that date. It also covers the original code and assets in **Lynx Test Project**, which is distributed with the engine. Third-party code and assets retain their respective licenses. [MIT License](LICENSE)
 
-- TODO: Añadir un archivo `LICENSE` y especificar la licencia cuando el proyecto sea liberado públicamente.
+You may use, modify, and distribute the MIT-licensed material, including commercially. Keep the copyright and permission notices with any copies or substantial portions you distribute.
+
+Development and merges in the official repository are limited to the maintainer and anyone he authorizes. Anyone may fork the MIT-licensed engine and develop their fork independently under the terms of the license.
