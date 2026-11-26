@@ -67,6 +67,7 @@ void PhysicsSystem2D::Init(const lynx::EngineContext* engineContext){
     p_coordinator->registerComponent<physics::BoxCollider2D>();
     p_coordinator->registerComponent<physics::ConvexPolygonCollider2D>();
     p_coordinator->registerComponent<physics::CollisionComponent2D>();
+    p_coordinator->registerComponent<physics::CircleCollider2D>();
 
     lynx::engine::api::PhysicsAPI::Init(engineContext);
 }
@@ -80,6 +81,7 @@ void PhysicsSystem2D::Update() {
     
     componentArray.rigidbodyComponentArray = p_coordinator->getComponentArray<physics::Rigidbody2D>();
     componentArray.collisionComponentArray = p_coordinator->getComponentArray<physics::CollisionComponent2D>();
+    componentArray.circleColliderArray = p_coordinator->getComponentArray<physics::CircleCollider2D>();
     componentArray.boxColliderArray = p_coordinator->getComponentArray<physics::BoxCollider2D>();
     componentArray.transformComponentArray = p_coordinator->getComponentArray<TransformComponent>();
     componentArray.physicsOrderArray = p_coordinator->getComponentArray<physics::PhysicsOrder>();
@@ -152,13 +154,16 @@ void PhysicsSystem2D::registerEntity(Entity e, ArrayOfComponentsUsed* components
     auto* rb = componentsArray->rigidbodyComponentArray->getData(e);
     auto* boxColider = componentsArray->boxColliderArray->getData(e);
     auto* polygonCollider = componentsArray->convexPolygonCollider->getData(e);
+    auto* circleCollider = componentsArray->circleColliderArray->getData(e);
 
     if(!rb) return;
 
     m_rotationBlockingStatic[e] = NULL_ENTITY;
 
-    if((boxColider == nullptr) == (polygonCollider == nullptr)) {
-        LYNX_ERROR_P("PHYSICS_2D", "La entidad %u debe tener al menos un collider 2D", e);
+    const int colliderCount =
+        (boxColider != nullptr) + (polygonCollider != nullptr) + (circleCollider != nullptr);
+    if(colliderCount != 1) {
+        LYNX_ERROR_P("PHYSICS_2D", "La entidad %u debe tener exactamente un collider 2D", e);
         return;
     }
 
@@ -339,6 +344,12 @@ std::optional<lynx::physics::ColliderProxy2D> PhysicsSystem2D::buildProxy(
             *rb,
             *polygon,
             *metadata
+        );
+    }
+
+    if(auto* circle = componentsArray->circleColliderArray->getData(entity)) {
+        return lynx::physics::ColliderProxyBuilder2D::FromCircle(
+            entity, simulatedTransform, *rb, *circle, *metadata
         );
     }
 
@@ -525,12 +536,21 @@ void PhysicsSystem2D::rotateProxy(
     lynx::physics::ColliderProxy2D& proxy,
     float radians
 ) {
-    if(radians == 0.0f) {
+    if(radians == 0.0f || (proxy.isCircle() && proxy.centerOrbitRadius == 0.0f)) {
         return;
     }
 
     const float cosine = std::cos(radians);
     const float sine = std::sin(radians);
+
+    if(proxy.isCircle()) {
+        const vec2 offset = proxy.bounds.center - proxy.rotationPivot;
+        proxy.bounds.center = proxy.rotationPivot + vec2{
+            offset.x * cosine - offset.y * sine,
+            offset.x * sine + offset.y * cosine
+        };
+        return;
+    }
 
     vec2 minimum{
         std::numeric_limits<float>::max(),
@@ -561,7 +581,10 @@ AABB2D PhysicsSystem2D::calculateSweptBounds(
 ) {
     constexpr float angularEpsilon = 0.000001f;
 
-    if(std::abs(proxy.stepRotation) > angularEpsilon) {
+    if(
+        std::abs(proxy.stepRotation) > (proxy.isCircle() ? 0.0f : angularEpsilon) &&
+        proxy.angularMotionRadius() > 0.0f
+    ) {
         const vec2 endPivot = proxy.rotationPivot + translation;
         const vec2 radius{proxy.maximumRadius};
 
@@ -968,6 +991,7 @@ void PhysicsSystem2D::detectAndResolve(
 
                         if(
                             !proxyA.isStatic && proxyB.isStatic &&
+                            proxyA.angularMotionRadius() > 0.0f &&
                             std::abs(proxyA.motionAngularVelocity) >
                                 angularMotionEpsilon
                         ) {
@@ -979,6 +1003,7 @@ void PhysicsSystem2D::detectAndResolve(
 
                         if(
                             proxyA.isStatic && !proxyB.isStatic &&
+                            proxyB.angularMotionRadius() > 0.0f &&
                             std::abs(proxyB.motionAngularVelocity) >
                                 angularMotionEpsilon
                         ) {
@@ -1202,7 +1227,7 @@ void PhysicsSystem2D::detectAndResolve(
                 continue;
             }
 
-            if(!contact.proxyA->isStatic) {
+            if(!contact.proxyA->isStatic && contact.proxyA->angularMotionRadius() > 0.0f) {
                 if(contact.proxyB->isStatic) {
                     m_rotationBlockingStatic[contact.proxyA->entity] =
                         contact.proxyB->entity;
@@ -1211,7 +1236,7 @@ void PhysicsSystem2D::detectAndResolve(
                 contact.proxyA->stepRotation = 0.0f;
             }
 
-            if(!contact.proxyB->isStatic) {
+            if(!contact.proxyB->isStatic && contact.proxyB->angularMotionRadius() > 0.0f) {
                 if(contact.proxyA->isStatic) {
                     m_rotationBlockingStatic[contact.proxyB->entity] =
                         contact.proxyA->entity;
@@ -1317,7 +1342,7 @@ void PhysicsSystem2D::detectAndResolve(
                 }
 
                 if(propagatedImpact->usedAngularSweep) {
-                    if(!pair.proxyA->isStatic) {
+                    if(!pair.proxyA->isStatic && pair.proxyA->angularMotionRadius() > 0.0f) {
                         if(pair.proxyB->isStatic) {
                             m_rotationBlockingStatic[pair.proxyA->entity] =
                                 pair.proxyB->entity;
@@ -1326,7 +1351,7 @@ void PhysicsSystem2D::detectAndResolve(
                         pair.proxyA->stepRotation = 0.0f;
                     }
 
-                    if(!pair.proxyB->isStatic) {
+                    if(!pair.proxyB->isStatic && pair.proxyB->angularMotionRadius() > 0.0f) {
                         if(pair.proxyA->isStatic) {
                             m_rotationBlockingStatic[pair.proxyB->entity] =
                                 pair.proxyA->entity;
@@ -2158,6 +2183,15 @@ void PhysicsSystem2D::rebuildDebugActiveVectors(
             vec2 outerPoint = proxy.rotationPivot;
             vec2 outerRadius{0.0f};
             float maximumDistanceSquared = 0.0f;
+
+            if(proxy.isCircle()) {
+                const vec2 offset = proxy.bounds.center - proxy.rotationPivot;
+                const vec2 direction = proxy.centerOrbitRadius > 0.0f
+                    ? offset / proxy.centerOrbitRadius
+                    : vec2{1.0f, 0.0f};
+                outerRadius = offset + direction * proxy.circleRadius();
+                outerPoint = proxy.rotationPivot + outerRadius;
+            }
 
             for(const vec2& vertex : proxy.worldVertices) {
                 const vec2 radius = vertex - proxy.rotationPivot;

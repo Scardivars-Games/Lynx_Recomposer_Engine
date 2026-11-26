@@ -12,6 +12,265 @@ namespace lynx::physics {
     using lynx::ecs::components::physics::Containment2D;
     using lynx::maths::vector::vec2;
 
+    namespace {
+        using maths::vector::dot;
+
+        struct CircleContact {
+            float separation;
+            vec2 normal;
+            vec2 point;
+            Containment2D containment = Containment2D::None;
+        };
+
+        bool HasGeometry(const ColliderProxy2D& proxy) {
+            return proxy.isCircle()
+                ? proxy.circleRadius() > 0.0f
+                : proxy.worldVertices.size() >= 3;
+        }
+
+        bool HasAngularMotion(const ColliderProxy2D& proxy) {
+            return proxy.stepRotation != 0.0f &&
+                (!proxy.isCircle() || proxy.centerOrbitRadius > 0.0f);
+        }
+
+        CircleContact MeasureCirclePair(
+            const ColliderProxy2D& circle,
+            const ColliderProxy2D& other
+        ) {
+            constexpr float containmentTolerance = 0.00001f;
+            const vec2 center = circle.bounds.center;
+            const float radius = circle.circleRadius();
+
+            if(other.isCircle()) {
+                const vec2 delta = center - other.bounds.center;
+                const float distance = std::hypot(delta.x, delta.y);
+                const float otherRadius = other.circleRadius();
+                const vec2 normal = distance > 0.0f
+                    ? delta / distance
+                    : vec2{circle.entity <= other.entity ? 1.0f : -1.0f, 0.0f};
+                Containment2D containment = Containment2D::None;
+                if(radius + distance < otherRadius - containmentTolerance) {
+                    containment = Containment2D::AInsideB;
+                } else if(otherRadius + distance < radius - containmentTolerance) {
+                    containment = Containment2D::BInsideA;
+                }
+                return {
+                    distance - (radius + otherRadius),
+                    normal,
+                    (center + other.bounds.center + normal * (otherRadius - radius)) * 0.5f,
+                    containment
+                };
+            }
+
+            // Los proxies poligonales conservan el orden antihorario.
+            const auto& vertices = other.worldVertices;
+            float largestFaceDistance = -std::numeric_limits<float>::infinity();
+            float closestDistanceSquared = std::numeric_limits<float>::infinity();
+            float farthestVertexSquared = 0.0f;
+            vec2 faceNormal{0.0f};
+            vec2 closestPoint{0.0f};
+
+            for(size_t index = 0; index < vertices.size(); ++index) {
+                const vec2 start = vertices[index];
+                const vec2 edge = vertices[(index + 1) % vertices.size()] - start;
+                const vec2 offset = center - start;
+                const float lengthSquared = dot(edge, edge);
+                farthestVertexSquared = std::max(farthestVertexSquared, dot(offset, offset));
+                if(lengthSquared == 0.0f) {
+                    continue;
+                }
+
+                const vec2 normal = vec2{edge.y, -edge.x} / std::sqrt(lengthSquared);
+                const float faceDistance = dot(offset, normal);
+                if(faceDistance > largestFaceDistance) {
+                    largestFaceDistance = faceDistance;
+                    faceNormal = normal;
+                }
+
+                const float fraction = std::clamp(dot(offset, edge) / lengthSquared, 0.0f, 1.0f);
+                const vec2 difference = offset - edge * fraction;
+                const float distanceSquared = dot(difference, difference);
+                if(distanceSquared < closestDistanceSquared) {
+                    closestDistanceSquared = distanceSquared;
+                    closestPoint = start + edge * fraction;
+                }
+            }
+
+            const bool centerInside = largestFaceDistance <= 0.0f;
+            const float distance = std::sqrt(closestDistanceSquared);
+            const float signedDistance = centerInside ? largestFaceDistance : distance;
+            const vec2 normal = centerInside || distance == 0.0f
+                ? faceNormal
+                : (center - closestPoint) / distance;
+            const vec2 polygonPoint = centerInside
+                ? center - normal * signedDistance
+                : closestPoint;
+            Containment2D containment = Containment2D::None;
+            const float expandedRadius = radius + containmentTolerance;
+            if(largestFaceDistance + radius <= containmentTolerance) {
+                containment = Containment2D::AInsideB;
+            } else if(farthestVertexSquared <= expandedRadius * expandedRadius) {
+                containment = Containment2D::BInsideA;
+            }
+
+            return {
+                signedDistance - radius,
+                normal,
+                (center - normal * radius + polygonPoint) * 0.5f,
+                containment
+            };
+        }
+
+        CircleContact MeasureWithCircle(
+            const ColliderProxy2D& a,
+            const ColliderProxy2D& b
+        ) {
+            if(a.isCircle()) {
+                return MeasureCirclePair(a, b);
+            }
+
+            auto contact = MeasureCirclePair(b, a);
+            contact.normal *= -1.0f;
+            if(contact.containment == Containment2D::AInsideB) {
+                contact.containment = Containment2D::BInsideA;
+            } else if(contact.containment == Containment2D::BInsideA) {
+                contact.containment = Containment2D::AInsideB;
+            }
+            return contact;
+        }
+
+        ContactManifold2D CircleManifold(
+            const ColliderProxy2D& a,
+            const ColliderProxy2D& b,
+            const CircleContact& contact,
+            float time,
+            bool overlap
+        ) {
+            ContactManifold2D manifold{};
+            manifold.entityA = a.entity;
+            manifold.entityB = b.entity;
+            manifold.normal = contact.normal;
+            manifold.penetration = overlap ? -contact.separation : 0.0f;
+            manifold.point = contact.point;
+            manifold.hasContactPoint = true;
+            manifold.timeOfImpact = time;
+            manifold.isTrigger = a.isTrigger || b.isTrigger;
+            manifold.containment = overlap ? contact.containment : Containment2D::None;
+            return manifold;
+        }
+
+        double FirstDiskImpact(vec2 offset, vec2 movement, double speedSquared, double radius) {
+            const double projection = static_cast<double>(offset.x) * movement.x +
+                static_cast<double>(offset.y) * movement.y;
+            const double distanceSquared = static_cast<double>(offset.x) * offset.x +
+                static_cast<double>(offset.y) * offset.y;
+            const double separation = distanceSquared - radius * radius;
+            if(projection >= 0.0 || separation < 0.0) {
+                return std::numeric_limits<double>::infinity();
+            }
+
+            // Producto cruzado para evitar la cancelación del discriminante
+            // cuando el desplazamiento es grande frente al radio.
+            const double cross = static_cast<double>(offset.x) * movement.y -
+                static_cast<double>(offset.y) * movement.x;
+            const double discriminant = speedSquared * radius * radius - cross * cross;
+            if(discriminant < 0.0) {
+                return std::numeric_limits<double>::infinity();
+            }
+            return separation / (-projection + std::sqrt(discriminant));
+        }
+
+        vec2 PointAtTime(vec2 start, vec2 movement, double time) {
+            return vec2{
+                static_cast<float>(start.x + movement.x * time),
+                static_cast<float>(start.y + movement.y * time)
+            };
+        }
+
+        std::optional<ContactManifold2D> SweepCircleLinear(
+            const ColliderProxy2D& a,
+            const ColliderProxy2D& b
+        ) {
+            const auto& circle = a.isCircle() ? a : b;
+            const auto& other = a.isCircle() ? b : a;
+            const vec2 movement = circle.stepTranslation - other.stepTranslation;
+            const double speedSquared = static_cast<double>(movement.x) * movement.x +
+                static_cast<double>(movement.y) * movement.y;
+            if(speedSquared == 0.0) {
+                return std::nullopt;
+            }
+
+            const vec2 center = circle.bounds.center;
+            const float radius = circle.circleRadius();
+            double time = std::numeric_limits<double>::infinity();
+            vec2 normal{0.0f};
+
+            if(other.isCircle()) {
+                const vec2 offset = center - other.bounds.center;
+                time = FirstDiskImpact(offset, movement, speedSquared,
+                    static_cast<double>(radius) + other.circleRadius());
+                if(time > 1.0f) {
+                    return std::nullopt;
+                }
+                const vec2 delta = PointAtTime(offset, movement, time);
+                const float distance = std::hypot(delta.x, delta.y);
+                normal = distance > 0.0f
+                    ? delta / distance
+                    : movement * static_cast<float>(-1.0 / std::sqrt(speedSquared));
+            } else {
+                if(
+                    maths::aabb::overlapAABB2D(circle.bounds, other.bounds) &&
+                    MeasureCirclePair(circle, other).separation < 0.0f
+                ) {
+                    return std::nullopt;
+                }
+
+                const auto& vertices = other.worldVertices;
+                for(size_t index = 0; index < vertices.size(); ++index) {
+                    const vec2 offset = center - vertices[index];
+                    const vec2 edge = vertices[(index + 1) % vertices.size()] - vertices[index];
+                    const float lengthSquared = dot(edge, edge);
+                    if(lengthSquared > 0.0f) {
+                        const vec2 outward = vec2{edge.y, -edge.x} / std::sqrt(lengthSquared);
+                        const float approach = dot(movement, outward);
+                        if(approach < 0.0f) {
+                            const double faceTime =
+                                (static_cast<double>(radius) - dot(offset, outward)) / approach;
+                            if(faceTime >= 0.0f && faceTime <= 1.0f && faceTime < time) {
+                                const float along = dot(PointAtTime(offset, movement, faceTime), edge);
+                                if(along >= 0.0f && along <= lengthSquared) {
+                                    time = faceTime;
+                                    normal = outward;
+                                }
+                            }
+                        }
+                    }
+
+                    // Cada disco de vértice pertenece al polígono expandido.
+                    // El primer cruce del conjunto es el mínimo de candidatos.
+                    const double vertexTime = FirstDiskImpact(offset, movement, speedSquared, radius);
+                    if(vertexTime <= 1.0f && vertexTime < time) {
+                        const vec2 delta = PointAtTime(offset, movement, vertexTime);
+                        const float distance = std::hypot(delta.x, delta.y);
+                        if(distance > 0.0f) {
+                            time = vertexTime;
+                            normal = delta / distance;
+                        }
+                    }
+                }
+                if(time > 1.0f) {
+                    return std::nullopt;
+                }
+            }
+
+            const vec2 point = PointAtTime(center, circle.stepTranslation, time) - normal * radius;
+            if(!a.isCircle()) {
+                normal *= -1.0f;
+            }
+            return CircleManifold(a, b, {0.0f, normal, point}, static_cast<float>(time), false);
+        }
+    }
+
     NarrowPhase2D::Projection NarrowPhase2D::Project (
         const std::vector<vec2>& vertices,
         const vec2& axis
@@ -218,10 +477,24 @@ namespace lynx::physics {
     ) {
         pose.worldVertices.resize(proxy.worldVertices.size());
 
+        const vec2 translation = proxy.stepTranslation * time;
+        if(proxy.isCircle() && !HasAngularMotion(proxy)) {
+            pose.bounds.center = proxy.bounds.center + translation;
+            pose.rotationPivot = proxy.rotationPivot + translation;
+            return;
+        }
+
         const float radians = proxy.stepRotation * time;
         const float cosine = std::cos(radians);
         const float sine = std::sin(radians);
-        const vec2 translation = proxy.stepTranslation * time;
+
+        if(proxy.isCircle()) {
+            const vec2 local = proxy.bounds.center - proxy.rotationPivot;
+            pose.bounds.center = proxy.rotationPivot + translation + vec2{
+                local.x * cosine - local.y * sine,
+                local.x * sine + local.y * cosine
+            };
+        }
 
         for(size_t index = 0; index < proxy.worldVertices.size(); ++index) {
             const vec2& vertex = proxy.worldVertices[index];
@@ -245,6 +518,11 @@ namespace lynx::physics {
         const ColliderProxy2D& proxyB
     ) {
         constexpr float epsilon = 0.00001f;
+
+        if(proxyA.isCircle() || proxyB.isCircle()) {
+            const auto contact = MeasureWithCircle(proxyA, proxyB);
+            return {contact.separation, contact.normal};
+        }
 
         SeparationResult result{
             .distance = -std::numeric_limits<float>::max(),
@@ -305,7 +583,7 @@ namespace lynx::physics {
         constexpr float maximumTouchingAngularStep =
             1.0f * static_cast<float>(M_PI) / 180.0f;
 
-        if(proxyA.worldVertices.size() < 3 || proxyB.worldVertices.size() < 3) {
+        if(!HasGeometry(proxyA) || !HasGeometry(proxyB)) {
             return std::nullopt;
         }
 
@@ -317,8 +595,8 @@ namespace lynx::physics {
         const vec2 relativeTranslation =
             proxyA.stepTranslation - proxyB.stepTranslation;
         const float angularTravel =
-            std::abs(proxyA.stepRotation) * proxyA.maximumRadius +
-            std::abs(proxyB.stepRotation) * proxyB.maximumRadius;
+            std::abs(proxyA.stepRotation) * proxyA.angularMotionRadius() +
+            std::abs(proxyB.stepRotation) * proxyB.angularMotionRadius();
         const float totalAngularRotation =
             std::abs(proxyA.stepRotation) +
             std::abs(proxyB.stepRotation);
@@ -349,8 +627,6 @@ namespace lynx::physics {
         float previousTime = 0.0f;
         ColliderProxy2D poseA = proxyA;
         ColliderProxy2D poseB = proxyB;
-        ColliderProxy2D middleA = proxyA;
-        ColliderProxy2D middleB = proxyB;
 
         for(size_t iteration = 0; iteration < maximumIterations; ++iteration) {
             UpdateProxyAtTime(proxyA, time, poseA);
@@ -367,9 +643,9 @@ namespace lynx::physics {
                     ++refinement
                 ) {
                     const float middle = (low + high) * 0.5f;
-                    UpdateProxyAtTime(proxyA, middle, middleA);
-                    UpdateProxyAtTime(proxyB, middle, middleB);
-                    auto middleOverlap = Test(middleA, middleB);
+                    UpdateProxyAtTime(proxyA, middle, poseA);
+                    UpdateProxyAtTime(proxyB, middle, poseB);
+                    auto middleOverlap = Test(poseA, poseB);
 
                     if(middleOverlap.has_value()) {
                         high = middle;
@@ -441,7 +717,7 @@ namespace lynx::physics {
         const ColliderProxy2D& proxyB,
         float tolerance
     ) {
-        if(proxyA.worldVertices.size() < 3 || proxyB.worldVertices.size() < 3) {
+        if(!HasGeometry(proxyA) || !HasGeometry(proxyB)) {
             return false;
         }
 
@@ -454,15 +730,22 @@ namespace lynx::physics {
     ) {
         constexpr float epsilon = 0.00001f;
 
+        if(!HasGeometry(proxyA) || !HasGeometry(proxyB)) {
+            return std::nullopt;
+        }
+
+        if(proxyA.isCircle() || proxyB.isCircle()) {
+            if(HasAngularMotion(proxyA) || HasAngularMotion(proxyB)) {
+                return SweepWithRotation(proxyA, proxyB);
+            }
+            return SweepCircleLinear(proxyA, proxyB);
+        }
+
         if(
             std::abs(proxyA.stepRotation) > epsilon ||
             std::abs(proxyB.stepRotation) > epsilon
         ) {
             return SweepWithRotation(proxyA, proxyB);
-        }
-
-        if(proxyA.worldVertices.size() < 3 || proxyB.worldVertices.size() < 3) {
-            return std::nullopt;
         }
 
         const vec2 relativeTranslation =
@@ -588,13 +871,17 @@ namespace lynx::physics {
     }
 
     std::optional<ContactManifold2D> NarrowPhase2D::Test(const ColliderProxy2D &proxyA, const ColliderProxy2D &proxyB) {
-        if(proxyA.worldVertices.size() < 3 || proxyB.worldVertices.size() < 3) {
+        if(!HasGeometry(proxyA) || !HasGeometry(proxyB)) {
             return std::nullopt;
         }
 
-        /*if(!lynx::maths::aabb::overlapAABB2D(proxyA.bounds, proxyB.bounds)) {
+        if(proxyA.isCircle() || proxyB.isCircle()) {
+            const auto contact = MeasureWithCircle(proxyA, proxyB);
+            if(contact.separation < 0.0f) {
+                return CircleManifold(proxyA, proxyB, contact, 1.0f, true);
+            }
             return std::nullopt;
-        }*/
+        }
 
         float minimumPenetration = std::numeric_limits<float>::max();
         vec2 minimumNormal{0.0f};

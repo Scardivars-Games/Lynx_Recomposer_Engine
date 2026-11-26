@@ -4,11 +4,11 @@
 #include <string_view>
 #include <vector>
 
-#include <ilen/physics/collider_validation_2d.h>
+#include <lynx/physics/collider_validation_2d.h>
 
 namespace {
-    using ilen::maths::vector::vec2;
-    using ilen::physics::IsValidConvexPolygon2D;
+    using lynx::maths::vector::vec2;
+    using lynx::physics::IsValidConvexPolygon2D;
 
     bool expect(bool condition, std::string_view description) {
         if(!condition) {

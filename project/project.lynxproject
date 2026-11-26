@@ -37,7 +37,11 @@
     },
 
     "ecs": {
-        "initialEntityCapacity" : 300
+        "initialEntityCapacity" : 300,
+        "tags" : {
+            "Enemy": 0,
+            "Checkpoint": 1
+        }
     },
 
     "predefinedAssetID": {

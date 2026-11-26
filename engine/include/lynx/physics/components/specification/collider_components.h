@@ -26,6 +26,14 @@ namespace lynx::ecs::components::physics {
         LYNX_PROPERTY bool isTrigger = false; //No opone resistencia al objeto, pero determina un espacio físico.
     };
 
+    LYNX_COMPONENT
+    struct CircleCollider2D {
+        // Radio local. En XY se usa el mayor valor absoluto de la escala.
+        LYNX_PROPERTY float radius = 0.5f;
+        LYNX_PROPERTY vec2 offset{0.0f, 0.0f};
+        LYNX_PROPERTY bool isTrigger = false;
+    };
+
     //Poligono convexo
     LYNX_COMPONENT
     struct ConvexPolygonCollider2D {
@@ -64,6 +72,19 @@ namespace lynx::physics {
             vec2{0.0f}, vec2{0.0f}
         );
 
+        bool isCircle() const {
+            return shape == LYNX_COLLIDER_SHAPE_TYPE_2D::Circle;
+        }
+
+        // Para un círculo, bounds también almacena el centro y el radio.
+        float circleRadius() const { return bounds.halfExtents.x; }
+
+        // Radio de la trayectoria del centro para círculos; para polígonos
+        // se usa el vértice más alejado del pivote.
+        float angularMotionRadius() const {
+            return isCircle() ? centerOrbitRadius : maximumRadius;
+        }
+
         // Vértices convexos en world space en la posición actual del subpaso.
         std::vector<vec2> worldVertices;
 
@@ -80,6 +101,7 @@ namespace lynx::physics {
         // misma convención usada para construir los vértices físicos.
         vec2 rotationPivot{0.0f};
         float maximumRadius = 0.0f;
+        float centerOrbitRadius = 0.0f;
         float stepRotation = 0.0f;
         float motionAngularVelocity = 0.0f;
 

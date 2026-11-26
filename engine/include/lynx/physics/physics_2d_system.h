@@ -29,6 +29,7 @@ namespace lynx::ecs::systems {
             struct ArrayOfComponentsUsed {
                 ComponentArray<physics::Rigidbody2D>* rigidbodyComponentArray = nullptr;
                 ComponentArray<physics::CollisionComponent2D>* collisionComponentArray = nullptr;
+                ComponentArray<physics::CircleCollider2D>* circleColliderArray = nullptr;
                 ComponentArray<physics::BoxCollider2D>* boxColliderArray = nullptr;
                 ComponentArray<physics::ConvexPolygonCollider2D>* convexPolygonCollider = nullptr;
                 ComponentArray<TransformComponent>* transformComponentArray = nullptr;

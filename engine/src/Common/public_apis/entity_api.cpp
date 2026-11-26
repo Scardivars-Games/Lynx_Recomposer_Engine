@@ -1,7 +1,9 @@
+#include <cstddef>
 #include <lynx_public/API/entity_api.h>
 #include <lynx/resources/scene_manager.h>
 #include <string>
-#include "lynx/ecs/types.h"
+#include <lynx/ecs/tag_names.h>
+#include <lynx/ecs/types.h>
 
 using namespace lynx::engine::api;
 
@@ -25,6 +27,21 @@ bool EntityAPI::entityHasTag(Entity entity, TagSystem tag) {
     return metadataPtr->getData(entity)->hasTag(tag);
 }
 
+bool EntityAPI::entityHasTag(Entity entity, std::string tagName) {
+    if(!p_coordinator || !p_customTagNames) {
+        return false;
+    }
+
+    const auto tag = lynx::ecs::ResolveTagName(tagName, *p_customTagNames);
+    if(!tag || *tag == TagSystem::None) {
+        return false;
+    }
+
+    GetMetadataPointer();
+    const auto* metadata = metadataPtr ? metadataPtr->getData(entity) : nullptr;
+    return metadata && metadata->hasTag(*tag);
+}
+
 std::string EntityAPI::GetEntityName(Entity entity) {
     GetMetadataPointer();
     return metadataPtr->getData(entity)->getName();
@@ -33,6 +50,7 @@ std::string EntityAPI::GetEntityName(Entity entity) {
 void EntityAPI::Init(const lynx::EngineContext* context){
     p_coordinator = context->p_coordinator.get();
     p_sceneManager = context->p_sceneManager.get();
+    p_customTagNames = &context->runtimeConfiguration->ecs.customTagNames;
 }
 
 void EntityAPI::GetMetadataPointer(){

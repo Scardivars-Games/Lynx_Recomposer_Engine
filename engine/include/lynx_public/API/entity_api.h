@@ -4,6 +4,7 @@
 #include <lynx/game_logic/script_system.h>
 #include <lynx/core/engine_context.h>
 #include <lynx/ecs/types.h>
+#include <lynx/ecs/tag_names.h>
 #include <lynx/maths/vector.h>
 
 using namespace lynx::ecs;
@@ -20,6 +21,7 @@ namespace lynx::engine::api {
             static bool isActive(Entity entity);
             static Entity GetEntityByName(std::string entityName);
             static bool entityHasTag(Entity entity, TagSystem tag);
+            static bool entityHasTag(Entity entity, std::string tagName);
             static std::string GetEntityName(Entity entity);
 
             //Prefabs
@@ -33,5 +35,6 @@ namespace lynx::engine::api {
             static inline lynx::resources::scene::SceneManager* p_sceneManager = nullptr;
             static inline lynx::ecs::ECSCoordinator* p_coordinator = nullptr;
             static inline ComponentArray<components::EntityMetadataComponent>* metadataPtr = nullptr;
+            static inline const lynx::ecs::CustomTagNames* p_customTagNames = nullptr;
     };
 }

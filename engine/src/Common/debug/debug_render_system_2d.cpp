@@ -20,6 +20,8 @@
 
 #include <cmath>
 #include <algorithm>
+#include <array>
+#include <numbers>
 #include <cstdint>
 #include <cstdlib>
 
@@ -111,28 +113,32 @@ namespace lynx::ecs::systems {
             auto* boxColliderArray = p_coordinator->getComponentArray<BoxCollider2D>();
             auto* polygonColliderArray =
                 p_coordinator->getComponentArray<ConvexPolygonCollider2D>();
+            auto* circleColliderArray = p_coordinator->getComponentArray<CircleCollider2D>();
             auto* rbArray = p_coordinator->getComponentArray<Rigidbody2D>();
             auto* collisionArray = p_coordinator->getComponentArray<CollisionComponent2D>();
             auto* metadataArray = p_coordinator->getComponentArray<EntityMetadataComponent>();
 
+            std::vector<vec2> circleOutline;
             for(Entity entity: entities) {
                 auto* transform = transformArray->getData(entity);
                 auto* boxCollider = boxColliderArray->getData(entity);
                 auto* polygonCollider = polygonColliderArray->getData(entity);
+                auto* circleCollider = circleColliderArray->getData(entity);
                 auto* rigidbody = rbArray->getData(entity);
                 auto* metadata = metadataArray->getData(entity);
 
+                const int colliderCount =
+                    (boxCollider != nullptr) + (polygonCollider != nullptr) + (circleCollider != nullptr);
                 if(
                     !transform ||
                     !rigidbody ||
                     !metadata ||
-                    ((boxCollider == nullptr) == (polygonCollider == nullptr))
+                    colliderCount != 1
                 ) {
                     continue;
                 }
 
                 std::optional<lynx::physics::ColliderProxy2D> proxy;
-                bool isTrigger = false;
 
                 if(boxCollider) {
                     proxy = lynx::physics::ColliderProxyBuilder2D::FromBox(
@@ -142,8 +148,7 @@ namespace lynx::ecs::systems {
                         *boxCollider,
                         *metadata
                     );
-                    isTrigger = boxCollider->isTrigger;
-                } else {
+                } else if(polygonCollider) {
                     proxy = lynx::physics::ColliderProxyBuilder2D::FromPolygon(
                         entity,
                         *transform,
@@ -151,7 +156,10 @@ namespace lynx::ecs::systems {
                         *polygonCollider,
                         *metadata
                     );
-                    isTrigger = polygonCollider->isTrigger;
+                } else {
+                    proxy = lynx::physics::ColliderProxyBuilder2D::FromCircle(
+                        entity, *transform, *rigidbody, *circleCollider, *metadata
+                    );
                 }
 
                 if(!proxy.has_value()) {
@@ -164,7 +172,7 @@ namespace lynx::ecs::systems {
                     color = setting.staticColor;
                 }
 
-                if(isTrigger) {
+                if(proxy->isTrigger) {
                     color = setting.triggerColor;
                 }
 
@@ -181,20 +189,55 @@ namespace lynx::ecs::systems {
                     color = setting.collidingColor;
                 }
 
+                if(proxy->isCircle()) {
+                    static const auto unitCircle = [] {
+                        std::array<vec2, 32> points{};
+                        constexpr float step = 2.0f * std::numbers::pi_v<float> / points.size();
+                        for(size_t index = 0; index < points.size(); ++index) {
+                            const float angle = step * static_cast<float>(index);
+                            points[index] = vec2{std::cos(angle), std::sin(angle)};
+                        }
+                        return points;
+                    }();
+
+                    circleOutline.resize(unitCircle.size());
+                    for(size_t index = 0; index < unitCircle.size(); ++index) {
+                        circleOutline[index] = proxy->bounds.center +
+                            unitCircle[index] * proxy->circleRadius();
+                    }
+                }
+
+                const auto& outline = proxy->isCircle() ? circleOutline : proxy->worldVertices;
                 if(setting.colliderMode == DebugShapeMode2D::Solid){
                     AppendSolidPolygon(
-                        proxy->worldVertices,
+                        outline,
                         transform->position.z,
                         color,
                         setting.outlineThickness
                     );
                 } else {
                     AppendWirePolygon(
-                        proxy->worldVertices,
+                        outline,
                         transform->position.z,
                         color,
                         setting.outlineThickness
                     );
+                }
+
+                if(setting.showColliderBounds) {
+                    const vec2 minimum = proxy->bounds.min();
+                    const vec2 maximum = proxy->bounds.max();
+                    const std::array corners{
+                        minimum, vec2{maximum.x, minimum.y},
+                        maximum, vec2{minimum.x, maximum.y}
+                    };
+                    const graphics::Color boundsColor{1.0f, 1.0f, 1.0f, 0.65f};
+                    for(size_t index = 0; index < corners.size(); ++index) {
+                        AppendLine(
+                            corners[index], corners[(index + 1) % corners.size()],
+                            transform->position.z, boundsColor, setting.outlineThickness
+                        );
+                    }
                 }
 
                 if(!collision) {

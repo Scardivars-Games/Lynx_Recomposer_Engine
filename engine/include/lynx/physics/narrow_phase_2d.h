@@ -74,7 +74,7 @@ namespace lynx::physics {
 
             public:
                 /**
-                 * Indica si dos polígonos están solapados o separados por una
+                 * Indica si dos colliders están solapados o separados por una
                  * distancia menor que la tolerancia indicada.
                  */
                 static bool AreTouching(
@@ -83,18 +83,17 @@ namespace lynx::physics {
                     float tolerance = 0.0001f
                 );
 
-                /** SAT discreto para dos polígonos que ya ocupan su posición actual. */
+                /** Contacto discreto entre colliders en su posición actual. */
                 static std::optional<ecs::components::physics::ContactManifold2D> Test(
                     const ColliderProxy2D& proxyA,
                     const ColliderProxy2D& proxyB
                 );
 
                 /**
-                 * SAT continuo para polígonos convexos con traslación lineal.
+                 * Detección continua entre colliders en movimiento.
                  *
                  * Retorna el primer contacto en el intervalo normalizado [0, 1].
-                 * No barre rotaciones y deliberadamente retorna nullopt cuando
-                 * los polígonos ya comienzan solapados; ese caso pertenece a Test.
+                 * Los solapamientos iniciales se resuelven mediante Test.
                  */
                 static std::optional<ecs::components::physics::ContactManifold2D> Sweep(
                     const ColliderProxy2D& proxyA,

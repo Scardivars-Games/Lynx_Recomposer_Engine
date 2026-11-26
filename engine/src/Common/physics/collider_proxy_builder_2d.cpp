@@ -111,6 +111,60 @@ namespace lynx::physics {
         return proxy;
     }
 
+    std::optional<ColliderProxy2D> ColliderProxyBuilder2D::FromCircle(
+        Entity entity,
+        const TransformComponent& transform,
+        const Rigidbody2D& rigidbody,
+        const CircleCollider2D& collider,
+        const EntityMetadataComponent& metadata
+    ) {
+        const float scaleX = std::abs(transform.scale.x);
+        const float scaleY = std::abs(transform.scale.y);
+        const float radius = collider.radius * std::max(scaleX, scaleY);
+
+        if(
+            !std::isfinite(scaleX) || !std::isfinite(scaleY) ||
+            scaleX == 0.0f || scaleY == 0.0f ||
+            !std::isfinite(radius) || radius <= 0.0f ||
+            !std::isfinite(transform.rotation.z)
+        ) {
+            return std::nullopt;
+        }
+
+        const float rotation = TransformRotationToRadians(transform.rotation.z);
+        const vec2 offset = RotatePoint(vec2{
+            collider.offset.x * transform.scale.x,
+            collider.offset.y * transform.scale.y
+        }, rotation);
+        const vec2 pivot = static_cast<vec2>(transform.position);
+        const vec2 center = pivot + offset;
+        const float orbitRadius = std::hypot(offset.x, offset.y);
+        const float maximumRadius = orbitRadius + radius;
+
+        if(
+            !std::isfinite(std::abs(center.x) + radius) ||
+            !std::isfinite(std::abs(center.y) + radius) ||
+            !std::isfinite(maximumRadius)
+        ) {
+            return std::nullopt;
+        }
+
+        ColliderProxy2D proxy{};
+        proxy.entity = entity;
+        proxy.shape = LYNX_COLLIDER_SHAPE_TYPE_2D::Circle;
+        proxy.bounds = AABB2D::fromCenterHalf(center, vec2{radius});
+        proxy.sweptBounds = proxy.bounds;
+        proxy.rotationPivot = pivot;
+        proxy.maximumRadius = maximumRadius;
+        proxy.centerOrbitRadius = orbitRadius;
+        proxy.previousCenter = rigidbody.prevPosition + offset;
+        proxy.isStatic = rigidbody.isStatic;
+        proxy.isKinematic = rigidbody.isKinematic && !rigidbody.isStatic;
+        proxy.isTrigger = collider.isTrigger;
+        proxy.layerMask = static_cast<uint32_t>(metadata.layers);
+        return proxy;
+    }
+
     std::optional<ColliderProxy2D> ColliderProxyBuilder2D::FromPolygon(
         Entity entity,
         const TransformComponent& transform,

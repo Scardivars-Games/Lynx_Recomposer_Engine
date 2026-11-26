@@ -293,7 +293,8 @@ namespace lynx::enumerations {
 
     enum class LYNX_COLLIDER_SHAPE_TYPE_2D: uint8_t {
         Box,
-        ConvexPolygon
+        ConvexPolygon,
+        Circle
     };
 
     inline LYNX_LAYER_SYSTEM operator|(LYNX_LAYER_SYSTEM a, LYNX_LAYER_SYSTEM b)

@@ -117,6 +117,62 @@ string(JSON LRE_PHYSICS_REALISTIC GET "${LRE_PROJECT_JSON}" physics solveRealist
 string(JSON LRE_PHYSICS_DEBUG_ARROWS GET "${LRE_PROJECT_JSON}" physics showDebugArrows)
 string(JSON LRE_INITIAL_ENTITY_CAPACITY GET "${LRE_PROJECT_JSON}" ecs initialEntityCapacity)
 
+
+set(LRE_CUSTOM_TAG_CPP "")
+set(LRE_CUSTOM_TAG_FILE_CONTENT "")
+set(LRE_USED_TAG_SLOTS "")
+set(LRE_RESERVED_TAG_NAMES None Ground Wall Ceiling PlatformOneWay PlatformMoving Water Hazard Bouncy)
+string(JSON LRE_PROJECT_ECS GET "${LRE_PROJECT_JSON}" ecs)
+string(JSON LRE_CUSTOM_TAG_TYPE ERROR_VARIABLE LRE_CUSTOM_TAG_ERROR TYPE "${LRE_PROJECT_ECS}" tags)
+if(LRE_CUSTOM_TAG_ERROR STREQUAL "NOTFOUND")
+    if(NOT LRE_CUSTOM_TAG_TYPE STREQUAL "OBJECT")
+        message(FATAL_ERROR "ecs.tags debe ser un objeto")
+    endif()
+
+string(JSON LRE_CUSTOM_TAGS GET "${LRE_PROJECT_ECS}" tags)
+    string(JSON LRE_CUSTOM_TAG_COUNT LENGTH "${LRE_CUSTOM_TAGS}")
+
+    if(LRE_CUSTOM_TAG_COUNT GREATER 16)
+        message(FATAL_ERROR "ecs.tags admite hasta 16 tags personalizadas")
+    endif()
+
+    if(LRE_CUSTOM_TAG_COUNT GREATER 0)
+        math(EXPR LRE_CUSTOM_TAG_LAST "${LRE_CUSTOM_TAG_COUNT} - 1")
+
+        foreach(LRE_TAG_INDEX RANGE 0 ${LRE_CUSTOM_TAG_LAST})
+            string(JSON LRE_TAG_NAME MEMBER "${LRE_CUSTOM_TAGS}" ${LRE_TAG_INDEX})
+
+            if(NOT LRE_TAG_NAME MATCHES "^[A-Za-z_][A-Za-z0-9_]*$")
+                message(FATAL_ERROR "Nombre de tag inválido en ecs.tags: '${LRE_TAG_NAME}'")
+            endif()
+
+            if(LRE_TAG_NAME IN_LIST LRE_RESERVED_TAG_NAMES)
+                message(FATAL_ERROR "Nombre de tag reservado: '${LRE_TAG_NAME}'")
+            endif()
+
+            string(JSON LRE_TAG_SLOT_TYPE TYPE "${LRE_CUSTOM_TAGS}" "${LRE_TAG_NAME}")
+            string(JSON LRE_TAG_SLOT GET "${LRE_CUSTOM_TAGS}" "${LRE_TAG_NAME}")
+
+            if(NOT LRE_TAG_SLOT_TYPE STREQUAL "NUMBER"
+                OR NOT LRE_TAG_SLOT MATCHES "^([0-9]|1[0-5])$")
+                message(FATAL_ERROR "El slot de '${LRE_TAG_NAME}' debe ser un entero entre 0 y 15")
+            endif()
+
+            if(LRE_TAG_SLOT IN_LIST LRE_USED_TAG_SLOTS)
+                message(FATAL_ERROR "Slot de tag repetido: ${LRE_TAG_SLOT}")
+            endif()
+
+            list(APPEND LRE_USED_TAG_SLOTS "${LRE_TAG_SLOT}")
+            string(APPEND LRE_CUSTOM_TAG_CPP
+                "        configuration.ecs.customTagNames[${LRE_TAG_SLOT}] = \"${LRE_TAG_NAME}\";\n"
+            )
+            string(APPEND LRE_CUSTOM_TAG_FILE_CONTENT
+                "${LRE_TAG_SLOT} ${LRE_TAG_NAME}\n"
+            )
+        endforeach()
+    endif()
+endif()
+
 function(lre_cpp_escape OUTPUT_VARIABLE INPUT_VALUE)
     string(
         REPLACE "\\"
@@ -431,6 +487,9 @@ configure_file(
     @ONLY
 )
 
+set(LRE_CUSTOM_TAG_FILE "${LRE_PROJECT_GENERATED_ROOT}/custom_tags.txt")
+file(GENERATE OUTPUT "${LRE_CUSTOM_TAG_FILE}" CONTENT "${LRE_CUSTOM_TAG_FILE_CONTENT}")
+
 # ----------------------------------------------------------------------
 # Entradas de reflexión
 # ----------------------------------------------------------------------
@@ -559,6 +618,7 @@ set(LRE_PROJECT_ASSET_DEPENDENCIES
     "${LRE_PROJECT_REFLECTION_STAMP}"
     LYNX_RE_FILE_BINARIZER
     LYNX_RE_SCENE_BINARIZER
+    "${LRE_CUSTOM_TAG_FILE}"
 )
 
 if(TARGET lre_engine_assets)
@@ -635,6 +695,8 @@ add_custom_command(
         $<TARGET_FILE:LYNX_RE_SCENE_BINARIZER>
         --lynx-folder
             "${LRE_PROJECT_ASSET_WORK_DIR}"
+        --tag-map
+            "${LRE_CUSTOM_TAG_FILE}"
 
     COMMAND
         "${CMAKE_COMMAND}" -E copy_directory

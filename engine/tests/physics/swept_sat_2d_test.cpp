@@ -3,14 +3,14 @@
 #include <iostream>
 #include <string_view>
 
-#include <ilen/physics/narrow_phase_2d.h>
+#include <lynx/physics/narrow_phase_2d.h>
 
 namespace {
-    using ilen::maths::aabb::AABB2D;
-    using ilen::maths::vector::vec2;
-    using ilen::physics::ColliderProxy2D;
-    using ilen::physics::NarrowPhase2D;
-    using ilen::ecs::components::physics::Containment2D;
+    using lynx::maths::aabb::AABB2D;
+    using lynx::maths::vector::vec2;
+    using lynx::physics::ColliderProxy2D;
+    using lynx::physics::NarrowPhase2D;
+    using lynx::ecs::components::physics::Containment2D;
 
     ColliderProxy2D makeBox(
         std::uint32_t entity,

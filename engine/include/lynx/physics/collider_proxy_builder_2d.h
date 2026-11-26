@@ -20,6 +20,14 @@ namespace lynx::physics {
                 const EntityMetadataComponent& metadata
             );
 
+            static std::optional<ColliderProxy2D> FromCircle(
+                lynx::ecs::Entity entity,
+                const TransformComponent& transform,
+                const Rigidbody2D& rigidbody,
+                const CircleCollider2D& collider,
+                const EntityMetadataComponent& metadata
+            );
+
             static std::optional<ColliderProxy2D> FromPolygon(
                 lynx::ecs::Entity entity,
                 const TransformComponent& transform,

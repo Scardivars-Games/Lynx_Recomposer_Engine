@@ -443,6 +443,16 @@ endif()
 
 #pruebas
 
+if(LRE_BUILD_TESTS AND NOT LRE_ENGINE_XCFRAMEWORK)
+    enable_testing()
+    foreach(test_name IN ITEMS swept_sat_2d collider_proxy_builder_2d circle_collision_2d)
+        set(test_target "lre_${test_name}_test")
+        add_executable(${test_target} "tests/physics/${test_name}_test.cpp")
+        target_link_libraries(${test_target} PRIVATE Lynx::Engine)
+        add_test(NAME ${test_target} COMMAND ${test_target})
+    endforeach()
+endif()
+
 if(LRE_BUILD_TESTS OR LRE_BUILD_PHYSICS_BENCHMARKS)
     add_executable(
         lre_physics_broadphase_benchmark

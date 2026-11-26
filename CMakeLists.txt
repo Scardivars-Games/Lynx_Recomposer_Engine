@@ -10,6 +10,10 @@ if(APPLE)
     enable_language(OBJCXX)
 endif()
 
+if(POLICY CMP0225)
+    cmake_policy(SET CMP0225 NEW)
+endif()
+
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 set(CMAKE_CXX_STANDARD 23)
@@ -133,6 +137,7 @@ foreach(LRE_TOOL_NAME IN LISTS LRE_NATIVE_TOOL_NAMES)
     lre_import_native_tool(${LRE_TOOL_NAME})
 endforeach()
 
+enable_testing()
 add_subdirectory(engine)
 if(LRE_BUILD_GAME_PROJECT)
     add_subdirectory(project)

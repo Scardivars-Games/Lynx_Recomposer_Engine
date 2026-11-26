@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <limits>
 #include <lynx/core/bitflags.h>
+#include <lynx/ecs/tag_names.h>
 
 namespace lynx::resources {
     using AssetID = std::uint32_t;
@@ -33,6 +34,7 @@ namespace lynx::core {
 
     struct ECSOptions {
         std::uint32_t initialEntityCapacity = 0;
+        lynx::ecs::CustomTagNames customTagNames{};
     };
 
     using namespace resources;

@@ -11,12 +11,17 @@
 #include <string>
 #include <ranges>
 #include <algorithm>
+#include <atomic>
+#include <limits>
+#include <sstream>
+#include <stdexcept>
 #include <json/json.hpp>
 
 #include <lynx/headers/lynx_logs.h>
 #include <lynx/core/time.h>
 #include <lynx/job_system/job_system.h>
 #include <lynx/ecs/types.h>
+#include <lynx/ecs/tag_names.h>
 #include <lynx/graphics/color.h>
 //#include <lynx/headers/ecs-components.h>
 #include <lynx/resources/binary_headers.h>
@@ -44,7 +49,7 @@ const std::string SCENE_MANIFEST_PATH = "path";
 
 lynx::job_system::JobSystem jobSystem;
 
-void binarizeScene(std::filesystem::path projectDataFolder);
+void binarizeScene(fs::path projectDataFolder, const lynx::ecs::CustomTagNames& customTagNames);
 
 enum class SchemaType: uint8_t {
     Bool = 0,
@@ -289,21 +294,71 @@ class SchemaManager {
 
 SchemaManager g_SchemaManager;
 
+static lynx::ecs::CustomTagNames LoadCustomTagNames(const fs::path& path) {
+    lynx::ecs::CustomTagNames names{};
+    if (path.empty()) return names;
+
+    std::ifstream input(path);
+    if (!input) throw std::runtime_error("No se pudo abrir el mapa de tags: " + path.string());
+
+    std::string line;
+    while (std::getline(input, line)) {
+        std::istringstream entry(line);
+        std::size_t slot;
+        std::string name;
+        std::string extra;
+        if (!(entry >> slot >> name) || (entry >> extra) ||
+            slot >= names.size() || !names[slot].empty() ||
+            lynx::ecs::ResolveTagName(name, names)) {
+            throw std::runtime_error("Entrada inválida en " + path.string() + ": " + line);
+        }
+        names[slot] = name;
+    }
+    if (input.bad()) throw std::runtime_error("Error leyendo el mapa de tags: " + path.string());
+    return names;
+}
+
+static std::uint32_t PackTagMask(
+    const json& value,
+    const lynx::ecs::CustomTagNames& customTagNames
+) {
+    if (value.is_number_unsigned()) {
+        const auto mask = value.get<std::uint64_t>();
+        if (mask <= std::numeric_limits<std::uint32_t>::max()) {
+            return static_cast<std::uint32_t>(mask);
+        }
+        throw std::runtime_error("La máscara de tags supera los 32 bits");
+    }
+    if (!value.is_array()) {
+        throw std::runtime_error("tags debe ser una máscara sin signo o un array de nombres");
+    }
+
+    std::uint32_t mask = 0;
+    for (const auto& item : value) {
+        if (!item.is_string()) throw std::runtime_error("Cada elemento de tags debe ser un nombre");
+
+        const auto& name = item.get_ref<const std::string&>();
+        const auto tag = lynx::ecs::ResolveTagName(name, customTagNames);
+        if (!tag) throw std::runtime_error("Tag desconocida: " + name);
+
+        mask |= static_cast<std::uint32_t>(*tag);
+    }
+    return mask;
+}
+
 int main(int argc, char* argv[]) {
-    std::filesystem::path folderPath;
+    fs::path folderPath;
+    fs::path tagMapPath;
 
-    jobSystem.Initializate();
-    lynx::time::Time::Init();
-
-    for(int i = 0; i < argc; i++){
-        std::string arg = argv[i];
-        if(arg == "--lynx-folder" || arg == "-f") {
-            if(i + 1 < argc) {
-                folderPath = argv[i + 1];
-            }else {
-                std::cerr << "Error: El indicador --lynx-folder requiere una ruta a una carpeta." << std::endl;
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--lynx-folder" || arg == "-f" || arg == "--tag-map") {
+            if (i + 1 >= argc) {
+                std::cerr << "Falta la ruta para " << arg << '\n';
                 return 1;
             }
+            auto& path = arg == "--tag-map" ? tagMapPath : folderPath;
+            path = argv[++i];
         }
     }
 
@@ -312,22 +367,36 @@ int main(int argc, char* argv[]) {
         return -1;
     }
 
-    std::filesystem::path projectDataFolder = folderPath / "project_data";
+    const fs::path projectDataFolder = folderPath / "project_data";
+    const fs::path schemaPath = projectDataFolder / "manifests" / "components.meta_lynxschema";
+    try {
+        const auto customTagNames = LoadCustomTagNames(tagMapPath);
+        lynx::time::Time::Init();
+        if (!g_SchemaManager.LoadSchema(schemaPath)) {
+            std::cerr << "No se pudo cargar el schema: " << schemaPath << '\n';
+            return 1;
+        }
 
-    // Cargar la "Receta" universal antes de lanzar los hilos
-    fs::path schemaPath = projectDataFolder / "manifests" / "components.meta_lynxschema";
-    if (!g_SchemaManager.LoadSchema(schemaPath)) {
-        LYNX_ERROR_P(DEBUG_PREFIX, "No se pudo cargar el schema de componentes: %s", schemaPath.string().c_str());
-        return -1;
+        jobSystem.Initializate();
+        try {
+            binarizeScene(projectDataFolder, customTagNames);
+        } catch (...) {
+            jobSystem.StopJobSystem();
+            throw;
+        }
+        jobSystem.StopJobSystem();
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << "Error al binarizar escenas: " << error.what() << '\n';
+        return 1;
     }
-
-    binarizeScene(projectDataFolder);
-
-    jobSystem.StopJobSystem();
-    return 0;
 }
 
-void dataBinarization(std::filesystem::path archivePath, std::filesystem::path savePath) {
+void dataBinarization(
+    fs::path archivePath,
+    fs::path savePath,
+    const lynx::ecs::CustomTagNames& customTagNames
+) {
     std::ifstream inputFile(archivePath);
     if (!inputFile.is_open()) return;
 
@@ -385,7 +454,21 @@ void dataBinarization(std::filesystem::path archivePath, std::filesystem::path s
                 LYNX_LOG("Hash guardado %u", hashId);
                 auto& buffer = componentBuffers[hashId];
                 
-                if (g_SchemaManager.PackComponent(hashId, compData, buffer.rawData)) {
+                json packedMetadata;
+                const json* dataToPack = &compData;
+                if (compName == "EntityMetadataComponent" && compData.contains("tags")) {
+                    packedMetadata = compData;
+                    try {
+                        packedMetadata["tags"] = PackTagMask(compData.at("tags"), customTagNames);
+                    } catch (const std::runtime_error& error) {
+                        throw std::runtime_error(
+                            "Entidad " + std::to_string(entityId) + ": " + error.what()
+                        );
+                    }
+                    dataToPack = &packedMetadata;
+                }
+
+                if (g_SchemaManager.PackComponent(hashId, *dataToPack, buffer.rawData)) {
                     buffer.componentHash = hashId;
                     buffer.entityCount++;
                     buffer.entityIDs.push_back(entityId);
@@ -429,7 +512,7 @@ void dataBinarization(std::filesystem::path archivePath, std::filesystem::path s
     outFile.close();
 }
  
-void binarizeScene(std::filesystem::path projectDataFolder) {
+void binarizeScene(fs::path projectDataFolder, const lynx::ecs::CustomTagNames& customTagNames) {
     // Definición de las rutas para Escenas
     fs::path sourceScenesFolder = projectDataFolder / "scenes";
     fs::path binaryScenesFolder = projectDataFolder.parent_path() / ".lynx_bin_data" / "scenes";
@@ -544,19 +627,28 @@ void binarizeScene(std::filesystem::path projectDataFolder) {
     size_t numChunks = (total + chunkSize - 1) / chunkSize;
 
     lynx::job_system::JobGroup group;
+    std::atomic_bool failed{false};
 
     for (size_t i = 0; i < numChunks; i++) {
         size_t start = i * chunkSize;
         size_t end = std::min(start + chunkSize, total);
 
-        jobSystem.SubmitJob([=, &filesToCompile]() {
+        jobSystem.SubmitJob([start, end, &filesToCompile, &customTagNames, &failed]() {
             for (size_t j = start; j < end; j++) {
-                // Llamamos a tu función modular con las rutas preparadas
-                dataBinarization(filesToCompile[j].inputPath, filesToCompile[j].savePath);
+                const auto& task = filesToCompile[j];
+                try {
+                    dataBinarization(task.inputPath, task.savePath, customTagNames);
+                } catch (const std::exception& error) {
+                    failed.store(true);
+                    LYNX_ERROR_P(DEBUG_PREFIX, "Error en %s: %s", task.inputPath.string().c_str(), error.what());
+                }
             }
         }, &group);
     }
     group.Wait();
+    if (failed.load()) {
+        throw std::runtime_error("Falló la compilación de una o más escenas o prefabs");
+    }
 
     // --- FASE 3 y 4: MANIFIESTO BINARIO ---
     if (!fs::exists(manifestBinaryPath.parent_path())) fs::create_directories(manifestBinaryPath.parent_path());
