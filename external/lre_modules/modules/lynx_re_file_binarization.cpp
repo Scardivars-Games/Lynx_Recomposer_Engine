@@ -7,6 +7,8 @@
 #include <fstream>
 #include <json/json.hpp>
 #include <algorithm>
+#include <cctype>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -29,6 +31,14 @@
 #include <astcenc.h>
 #include <bc7enc.h>
 #include <set>
+#include <unordered_set>
+
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/error.h>
+#include <libswresample/swresample.h>
+}
 
 namespace lynx::core::threading {
     std::thread::id g_MainThreadId;
@@ -97,6 +107,8 @@ std::unordered_map<std::string, std::string> extensionToAssetType = {
     //Audio
     {".mp3", "assets/audio"},
     {".wav", "assets/audio"},
+    {".aif", "assets/audio"},
+    {".aiff", "assets/audio"},
     {".flac", "assets/audio"},
     //Prefabs
     {".meta_lynxprefab", "assets/prefabs"},
@@ -368,6 +380,8 @@ namespace {
             result.replace_extension(".lynxmesh");
         }else if(group == LYNX_ASSET_MANIFEST_TEXTURES) {
             result.replace_extension(".lynxtex");
+        }else if(group == LYNX_ASSET_MANIFEST_AUDIO) {
+            result.replace_extension(".lynxaudio");
         }else if(group == LYNX_ASSET_MANIFEST_SHADERS) {
             result.replace_extension(".lynxshader");
         }else if(group == LYNX_ASSET_MANIFEST_MATERIALS) {
@@ -386,6 +400,188 @@ namespace {
             output.write(reinterpret_cast<const char*>(&pathSize), sizeof(pathSize));
             output.write(path.data(), pathSize);
         }
+    }
+
+    std::string assetExtension(const file_route& path) {
+        const auto extension = path.extension().string();
+        auto lower = extension;
+        std::transform(lower.begin(), lower.end(), lower.begin(),
+            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        const auto it = extensionToAssetType.find(lower);
+        return it != extensionToAssetType.end() && it->second == "assets/audio"
+            ? lower : extension;
+    }
+
+    void writeAudioManifestSection(std::ofstream& output,
+                                   const std::unordered_map<uint32_t, lynx::resources::AudioAsset>& audio) {
+        if(audio.empty()) return;
+        const auto count = static_cast<uint32_t>(audio.size());
+        output.write(reinterpret_cast<const char*>(&count), sizeof(count));
+        writeAssetMap(output, audio);
+    }
+
+    template<typename UInt>
+    void writeLittleEndian(std::ostream& output, UInt value) {
+        std::array<unsigned char, sizeof(UInt)> bytes{};
+        for(auto& byte : bytes) {
+            byte = static_cast<unsigned char>(value & 0xff);
+            value >>= 8;
+        }
+        output.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    }
+
+    struct AudioImportResources {
+        AVFormatContext* input = nullptr;
+        AVCodecContext* decoder = nullptr;
+        AVPacket* packet = nullptr;
+        AVFrame* frame = nullptr;
+        SwrContext* converter = nullptr;
+
+        ~AudioImportResources() {
+            swr_free(&converter);
+            av_frame_free(&frame);
+            av_packet_free(&packet);
+            avcodec_free_context(&decoder);
+            avformat_close_input(&input);
+        }
+    };
+
+    void binarizeAudio(const file_route& source, const file_route& destination) {
+        constexpr uint32_t sampleRate = 48000;
+        constexpr uint64_t headerSize = 48;
+        const auto sourceName = source.string();
+        const auto check = [&](int result, const char* operation) {
+            if(result >= 0) return;
+            char error[AV_ERROR_MAX_STRING_SIZE]{};
+            av_strerror(result, error, sizeof(error));
+            throw std::runtime_error(sourceName + ": " + operation + ": " + error);
+        };
+
+        AudioImportResources resources;
+        AVDictionary* options = nullptr;
+        av_dict_set(&options, "protocol_whitelist", "file", 0);
+        av_dict_set(&options, "format_whitelist", "mp3,wav,aiff,flac", 0);
+        const int openResult = avformat_open_input(&resources.input, sourceName.c_str(), nullptr, &options);
+        av_dict_free(&options);
+        check(openResult, "abrir audio");
+        check(avformat_find_stream_info(resources.input, nullptr), "leer pistas");
+
+        const AVCodec* codec = nullptr;
+        const int streamIndex = av_find_best_stream(resources.input, AVMEDIA_TYPE_AUDIO,
+                                                   -1, -1, &codec, 0);
+        check(streamIndex, "seleccionar pista de audio");
+        resources.decoder = avcodec_alloc_context3(codec);
+        resources.packet = av_packet_alloc();
+        resources.frame = av_frame_alloc();
+        if(!resources.decoder || !resources.packet || !resources.frame) {
+            throw std::bad_alloc();
+        }
+
+        AVCodecContext* decoder = resources.decoder;
+        check(avcodec_parameters_to_context(decoder, resources.input->streams[streamIndex]->codecpar),
+              "leer parámetros del códec");
+        decoder->err_recognition = AV_EF_EXPLODE;
+        check(avcodec_open2(decoder, codec, nullptr), "abrir decodificador");
+
+        const int channels = decoder->ch_layout.nb_channels;
+        const int inputRate = decoder->sample_rate;
+        const AVSampleFormat inputFormat = decoder->sample_fmt;
+        if((channels != 1 && channels != 2) || inputRate <= 0) {
+            throw std::runtime_error(sourceName + ": se requiere audio mono o estéreo con frecuencia válida");
+        }
+
+        AVChannelLayout layout{};
+        av_channel_layout_default(&layout, channels);
+        AVChannelLayout* inputLayout = decoder->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC
+            ? &layout : &decoder->ch_layout;
+        check(swr_alloc_set_opts2(&resources.converter, &layout, AV_SAMPLE_FMT_S16, sampleRate,
+                                  inputLayout, inputFormat, inputRate, 0, nullptr),
+              "configurar conversión a PCM");
+        check(swr_init(resources.converter), "iniciar conversión a PCM");
+
+        std::filesystem::create_directories(destination.parent_path());
+        std::ofstream output;
+        output.exceptions(std::ios::failbit | std::ios::badbit);
+        output.open(destination, std::ios::binary | std::ios::trunc);
+        output.write("LYNXAUD\0", 8);
+        writeLittleEndian(output, uint32_t{1}); // Versión.
+        writeLittleEndian(output, uint32_t{1}); // PCM16LE intercalado.
+        writeLittleEndian(output, sampleRate);
+        writeLittleEndian(output, static_cast<uint32_t>(channels));
+        writeLittleEndian(output, uint64_t{0}); // Frames, se completa al final.
+        writeLittleEndian(output, headerSize);
+        writeLittleEndian(output, uint64_t{0}); // Tamaño del payload.
+
+        uint64_t frameCount = 0;
+        std::vector<int16_t> samples;
+        std::vector<char> bytes;
+        const auto convert = [&](const uint8_t** input, int inputFrames) {
+            const int capacity = swr_get_out_samples(resources.converter, inputFrames);
+            check(capacity, "calcular capacidad del remuestreo");
+            samples.resize(static_cast<size_t>(std::max(capacity, 1)) * channels);
+            uint8_t* planes[] = {reinterpret_cast<uint8_t*>(samples.data())};
+            const int frames = swr_convert(resources.converter, planes, std::max(capacity, 1),
+                                           input, inputFrames);
+            check(frames, "remuestrear audio");
+            const size_t sampleCount = static_cast<size_t>(frames) * channels;
+            bytes.resize(sampleCount * 2);
+            for(size_t i = 0; i < sampleCount; ++i) {
+                const auto value = static_cast<uint16_t>(samples[i]);
+                bytes[2 * i] = static_cast<char>(value & 0xff);
+                bytes[2 * i + 1] = static_cast<char>(value >> 8);
+            }
+            if(!bytes.empty()) output.write(bytes.data(), bytes.size());
+            frameCount += frames;
+            return frames;
+        };
+
+        const auto receiveFrames = [&] {
+            for(;;) {
+                const int result = avcodec_receive_frame(decoder, resources.frame);
+                if(result == AVERROR(EAGAIN) || result == AVERROR_EOF) return;
+                check(result, "decodificar audio");
+
+                const AVFrame* frame = resources.frame;
+                if(frame->ch_layout.nb_channels != channels || frame->sample_rate != inputRate ||
+                   frame->format != inputFormat) {
+                    throw std::runtime_error(sourceName + ": el formato de audio cambió dentro de la pista");
+                }
+
+                const uint8_t* planes[2] = {frame->extended_data[0], nullptr};
+                if(channels == 2 && av_sample_fmt_is_planar(inputFormat)) {
+                    planes[1] = frame->extended_data[1];
+                }
+                convert(planes, frame->nb_samples);
+                av_frame_unref(resources.frame);
+            }
+        };
+
+        int readResult;
+        while((readResult = av_read_frame(resources.input, resources.packet)) >= 0) {
+            if(resources.packet->stream_index == streamIndex) {
+                if(resources.packet->flags & AV_PKT_FLAG_CORRUPT) {
+                    throw std::runtime_error(sourceName + ": paquete de audio dañado");
+                }
+                check(avcodec_send_packet(decoder, resources.packet), "enviar paquete al decodificador");
+                receiveFrames();
+            }
+            av_packet_unref(resources.packet);
+        }
+        if(readResult != AVERROR_EOF) check(readResult, "leer paquetes de audio");
+        if(resources.input->pb) check(resources.input->pb->error, "leer archivo de audio");
+        check(avcodec_send_packet(decoder, nullptr), "finalizar decodificador");
+        receiveFrames();
+        while(convert(nullptr, 0) > 0) {}
+
+        if(frameCount == 0) {
+            throw std::runtime_error(sourceName + ": la pista no contiene muestras");
+        }
+
+        output.seekp(24);
+        writeLittleEndian(output, frameCount);
+        output.seekp(40);
+        writeLittleEndian(output, frameCount * channels * 2);
+        output.close();
     }
 }
 
@@ -627,8 +823,10 @@ void writeRuntimeAssetManifest(const json& completeManifest, const file_route& b
     std::unordered_map<std::string, uint32_t> friendlyNameToID;
     std::unordered_map<uint32_t, ModelAsset> models;
     std::unordered_map<uint32_t, TextureAsset> textures;
+    std::unordered_map<uint32_t, AudioAsset> audio;
     std::unordered_map<uint32_t, ShaderAsset> shaders;
     std::unordered_map<uint32_t, MaterialAsset> materials;
+    std::unordered_set<std::string> audioPaths;
 
     const auto registerGroup = [&](const std::string& group) {
         if(!completeManifest.contains(group)) return;
@@ -644,12 +842,26 @@ void writeRuntimeAssetManifest(const json& completeManifest, const file_route& b
                 throw std::runtime_error("El manifiesto declara un asset cuyo binario no existe: " + physicalPath.string());
             }
 
+            if(group == LYNX_ASSET_MANIFEST_AUDIO && friendlyNameToID.contains(name)) {
+                throw std::runtime_error("Nombre de audio duplicado en el manifiesto: " + name);
+            }
             friendlyNameToID[name] = id;
 
             if(group == LYNX_ASSET_MANIFEST_MODEL) {
                 models.emplace(id, ModelAsset(id, runtimePath));
             }else if(group == LYNX_ASSET_MANIFEST_TEXTURES) {
                 textures.emplace(id, TextureAsset(id, runtimePath));
+            }else if(group == LYNX_ASSET_MANIFEST_AUDIO) {
+                if(models.contains(id) || textures.contains(id) || shaders.contains(id) ||
+                   materials.contains(id)) {
+                    throw std::runtime_error("El ID de audio ya pertenece a otro asset: " + std::to_string(id));
+                }
+                if(!audioPaths.insert(runtimePath.generic_string()).second) {
+                    throw std::runtime_error("Dos assets de audio comparten binario: " + physicalPath.string());
+                }
+                if(!audio.emplace(id, AudioAsset(id, runtimePath)).second) {
+                    throw std::runtime_error("ID de audio duplicado en el manifiesto: " + std::to_string(id));
+                }
             }else if(group == LYNX_ASSET_MANIFEST_SHADERS) {
                 shaders.emplace(id, ShaderAsset(id, runtimePath));
             }else if(group == LYNX_ASSET_MANIFEST_MATERIALS) {
@@ -662,6 +874,7 @@ void writeRuntimeAssetManifest(const json& completeManifest, const file_route& b
     registerGroup(LYNX_ASSET_MANIFEST_TEXTURES);
     registerGroup(LYNX_ASSET_MANIFEST_MATERIALS);
     registerGroup(LYNX_ASSET_MANIFEST_SHADERS);
+    registerGroup(LYNX_ASSET_MANIFEST_AUDIO);
 
     const file_route manifestPath = binaryAssetsFolder / "manifests" / BINARY_MANIFEST_NAME;
     std::filesystem::create_directories(manifestPath.parent_path());
@@ -674,7 +887,7 @@ void writeRuntimeAssetManifest(const json& completeManifest, const file_route& b
         sizeof(header.magicNumber) - 1
     );
 
-    header.version = 1;
+    header.version = audio.empty() ? 1 : 2;
     header.totalOfNamesToID = friendlyNameToID.size();
     header.totalOfModels = models.size();
     header.totalOfTextures = textures.size();
@@ -699,6 +912,11 @@ void writeRuntimeAssetManifest(const json& completeManifest, const file_route& b
     writeAssetMap(output, textures);
     writeAssetMap(output, shaders);
     writeAssetMap(output, materials);
+    writeAudioManifestSection(output, audio);
+    output.close();
+    if(!output) {
+        throw std::runtime_error("No se pudo guardar el manifiesto runtime: " + manifestPath.string());
+    }
 }
 
 void buildEngineAssets(const AssetBuildOptions& options) {
@@ -860,7 +1078,7 @@ void createAndOrganizeFiles(std::filesystem::path lynxEngineFolder)
 
     //Organizamos los archivos en su carpeta correcta según el formato de su extensión.
     for(const auto& currentPath : filesToIndex){
-        std::string fileExtension = currentPath.extension().string();
+        std::string fileExtension = assetExtension(currentPath);
         std::string targetFolder = unsupportedFolder;
 
         auto it = extensionToAssetType.find(fileExtension);
@@ -876,7 +1094,7 @@ void createAndOrganizeFiles(std::filesystem::path lynxEngineFolder)
         }
         //LYNX_LOG_P(DEBUG_PREFIX, "First folder, %s. Relative TO assets: %s. Comparacion %s", firstFolder.c_str(), relativeToAssets.c_str(), std::filesystem::relative(targetFolder, "assets").c_str());
 
-        std::string filteredTargetFolder = targetFolder.starts_with("assets") ? std::filesystem::relative(targetFolder, "assets").string() : targetFolder;
+        std::string filteredTargetFolder = targetFolder.starts_with("assets") ? targetFolder.substr(7) : targetFolder;
 
         if(firstFolder != filteredTargetFolder){
             //Revisar si no es una carpeta de tipo del motor
@@ -894,6 +1112,10 @@ void createAndOrganizeFiles(std::filesystem::path lynxEngineFolder)
             }
 
             std::filesystem::path finalDestinationPath = sourceAssetFolders.parent_path() / targetFolder / relativeToAssets;
+
+            if(targetFolder == "assets/audio" && std::filesystem::exists(finalDestinationPath)) {
+                throw std::runtime_error("Dos fuentes de audio usan la misma ruta: " + finalDestinationPath.string());
+            }
 
             if(!std::filesystem::exists(finalDestinationPath.parent_path())){
                 //Creamos el directorio si no existe
@@ -924,14 +1146,14 @@ void createAndOrganizeFiles(std::filesystem::path lynxEngineFolder)
 
         if(result != existingPaths.end()) continue; //Si existe el path en el manifiesto, saltar al próximo.
 
-        std::string extension = relativeToAssets.extension().string();
+        std::string extension = assetExtension(relativeToAssets);
         auto it = extensionToAssetType.find(extension);
 
         if(it == extensionToAssetType.end()) {
             continue;
         }
 
-        std::string filteredTargetFolder = it->second.starts_with("assets") ? std::filesystem::relative(it->second, "assets").string() : it->second;
+        std::string filteredTargetFolder = it->second.starts_with("assets") ? it->second.substr(7) : it->second;
 
         //std::find(extensionCantRegistrate.begin(), extensionCantRegistrate.end(), it) == extensionCantRegistrate.end()
 
@@ -1186,7 +1408,7 @@ void createAndOrganizeFiles(std::filesystem::path lynxEngineFolder)
 
 std::string generateFriendlyName(const std::string& filename){
 
-    std::string extension = std::filesystem::path(filename).extension().string();
+    std::string extension = assetExtension(filename);
     std::string name = std::filesystem::path(filename).stem().string();
 
     return name + "-" + extensionToAssetType.find(extension)->second;
@@ -1840,6 +2062,40 @@ void binarizeFiles(std::filesystem::path lynxEngineFolder) {
         LYNX_LOG_P(DEBUG_PREFIX, "Texturas binarizadas de forma correcta");
     }
 
+    if(manifestData.contains(LYNX_ASSET_MANIFEST_AUDIO)) {
+        const auto& audio = manifestData[LYNX_ASSET_MANIFEST_AUDIO];
+        const auto binaryAudioFolder = binaryDataFolder / "audio";
+        std::unordered_set<std::string> outputPaths;
+
+        for(const auto& asset : audio) {
+            const uint32_t id = asset.at(LYNX_ASSET_MANIFEST_ASSET_ID);
+            const std::string name = asset.at(LYNX_ASSET_MANIFEST_ASSET_NAME);
+            const file_route relative = asset.at(LYNX_ASSET_MANIFEST_ASSET_PATH).get<std::string>();
+            if(!relative.has_parent_path() || relative.has_root_path() || *relative.begin() != "audio" ||
+               std::find(relative.begin(), relative.end(), file_route("..")) != relative.end()) {
+                throw std::runtime_error("Ruta de audio inválida en el manifiesto: " + relative.string());
+            }
+
+            const auto source = sourceAssetFolders / relative;
+            const auto runtimePath = runtimePathForAsset(LYNX_ASSET_MANIFEST_AUDIO, relative.lexically_normal());
+            const auto destination = binaryAudioFolder / runtimePath;
+            if(!outputPaths.insert(runtimePath.generic_string()).second ||
+               std::filesystem::exists(destination)) {
+                throw std::runtime_error("Dos fuentes de audio generan el mismo binario: " + destination.string());
+            }
+            if(!friendlyNameToID.emplace(name, id).second || idToAudioAsset.contains(id)) {
+                throw std::runtime_error("Nombre o ID de audio duplicado: " + name);
+            }
+
+            try {
+                binarizeAudio(source, destination);
+            }catch(const std::exception& exception) {
+                throw std::runtime_error("No se pudo binarizar " + source.string() + ": " + exception.what());
+            }
+            idToAudioAsset.emplace(id, AudioAsset(id, runtimePath));
+        }
+    }
+
     //3 - Generar un manifiesto para los binarios.
     //No necesito un manifiesto en JSON, mejor volcar los mapas de memoria en un archivo, así no tenemos que volver a cargar y configurar estos, sino que sea solo una lectura.
 
@@ -1851,7 +2107,7 @@ void binarizeFiles(std::filesystem::path lynxEngineFolder) {
 
     lynx::binary::headers::LynxManifestHeader manifestHeader{};
     strncpy(manifestHeader.magicNumber, "TSEFINAM_NELI", sizeof(manifestHeader.magicNumber) - 1);
-    manifestHeader.version = 1;
+    manifestHeader.version = idToAudioAsset.empty() ? 1 : 2;
     manifestHeader.totalOfNamesToID = friendlyNameToID.size();
     manifestHeader.totalOfModels = idToModelAsset.size();
     manifestHeader.totalOfTextures = idToTextureAsset.size();
@@ -1922,6 +2178,7 @@ void binarizeFiles(std::filesystem::path lynxEngineFolder) {
         binaryFile.write(path.c_str(),pathSize);
     }
 
+    writeAudioManifestSection(binaryFile, idToAudioAsset);
     binaryFile.close();
     LYNX_WARNING_P(DEBUG_PREFIX, "End of binarization: %.4f", lynx::time::Time::getTotalTime());
 }
