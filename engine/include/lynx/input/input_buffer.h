@@ -1,10 +1,13 @@
 #pragma once
 
+#include <cstdint>
 #include <lynx/input/input_keys.h>
 #include <lynx/input/input_pointer.h>
 #include <lynx/input/input_gamepad.h>
 #include <lynx/maths/vector.h>
 #include <bitset>
+#include <optional>
+#include <sys/_types/_key_t.h>
 #include <unordered_map>
 
 using namespace lynx::maths;
@@ -15,6 +18,12 @@ namespace lynx::input {
         Down,
         Released,
        // Free //No esta apretada ni este ni otro frame
+    };
+
+    enum class InputTypes {
+        Keyboard,
+        Pointer,
+        Gamepad
     };
 
     //Clase que almacenara todas las entradas del motor en un frame, actuando como un buffer
@@ -30,8 +39,14 @@ namespace lynx::input {
 
             //Comandos para teclados
             void SetKeyState(Key key, bool pressed){
-                if(key != Key::Unknown)
-                    m_keyStates[static_cast<size_t>(key)] = pressed;
+                if(key == Key::Unknown) return;
+
+                const auto index = static_cast<size_t>(key);
+                if(pressed && !m_keyStates[index]) {
+                    m_lastInputType = InputTypes::Keyboard;
+                }
+
+                m_keyStates[index] = pressed;
             }
 
             //Obtiene un bool de acuerdo al estado actual de la tecla.
@@ -132,13 +147,47 @@ namespace lynx::input {
             }
 
             vector::vec2 GetGamepadAxis(GamepadAxis axis, uint32_t gamepadIndex) {
-                auto& gp = m_gamepads.at(gamepadIndex);
-                return gp.GetGamepadAxis(axis);
+                const auto it = m_gamepads.find(gamepadIndex);
+                return it == m_gamepads.end() ? vector::vec2{0.0f} : it->second.GetGamepadAxis(axis);
             }   
 
             float GetGamepadValue(GamepadSpecialValues value, uint32_t gamepadIndex) {
-                auto& gp = m_gamepads.at(gamepadIndex);
-                return gp.GetGamepadValue(value);
+                const auto it = m_gamepads.find(gamepadIndex);
+                return it == m_gamepads.end() ? 0.0f : it->second.GetGamepadValue(value);
+            }
+
+            //ALMACENAR DATOS PARA LA IMPLEMENTACIÓN LOW LEVEL
+            std::optional<InputTypes> GetLastInputType() const {
+                return m_lastInputType;
+            }
+
+            PointerType GetLastPointerType() const {
+                return m_lastPointerType;
+            }
+
+            int GetLastGamepadSlot() const {
+                return m_lastGamepadSlot;
+            }
+
+            void RecordPointerInput(PointerType type){
+                m_lastInputType = InputTypes::Pointer;
+                m_lastPointerType = type;
+            }
+
+            void RecordGamepadInput(int slot) {
+                m_lastInputType = InputTypes::Gamepad;
+                m_lastGamepadSlot = slot;
+            }
+
+            void DisconnectGamepad(int slot) {
+                m_gamepads.erase(static_cast<uint32_t>(slot));
+
+                if(m_lastGamepadSlot == slot) {
+                    m_lastGamepadSlot = -1;
+                    if(m_lastInputType == InputTypes::Gamepad) {
+                        m_lastInputType.reset();
+                    }
+                }
             }
 
             //Limpieza de datos al iniciar un frame
@@ -154,6 +203,10 @@ namespace lynx::input {
                 m_keyStates.reset();
                 m_previousKeyStates.reset();
                 m_touchMap.clear();
+
+                m_lastInputType.reset();
+                m_lastPointerType = PointerType::Unknow;
+                m_lastGamepadSlot = -1;
 
                 for(Pointer& p: m_pointerState.pointers){
                     p.isDown = false;
@@ -198,6 +251,9 @@ namespace lynx::input {
             std::unordered_map<uint32_t, GamepadState> m_gamepads;
 
             PointerState m_pointerState;
+            std::optional<InputTypes> m_lastInputType;
+            PointerType m_lastPointerType = PointerType::Unknow;
+            int m_lastGamepadSlot = -1;
             InputBuffer() = default;
     };
 }

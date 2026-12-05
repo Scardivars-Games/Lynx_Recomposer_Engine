@@ -1,4 +1,6 @@
+#include <cmath>
 #include <lynx_public/API/input_api.h>
+#include "lynx/input/input_vibration.h"
 
 using namespace lynx::engine::api;
 using namespace lynx::input;
@@ -82,4 +84,12 @@ vec2 InputAPI::GetGamepadAxis(lynx::input::GamepadAxis axis, int index) {
 
 float InputAPI::GetGamepadValue(lynx::input::GamepadSpecialValues value, int index) {
     return inputBuffer->GetGamepadValue(value, index);
+}
+
+bool InputAPI::Vibrate(float intensity, HapticEvent event) {
+    if(!inputBuffer || !std::isfinite(intensity) || intensity <= 0.0f){
+        return false; //No se puede vibrar
+    }
+
+    return lynx::input::NativeVibration(intensity, event);
 }

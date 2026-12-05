@@ -55,6 +55,7 @@
         if(slot != -1) {
             //Hay un slot válido para recibir el puntero.
             input.ModifyPointerSlot((uintptr_t)touch, slot, true);
+            input.RecordPointerInput(lynx::input::PointerType::Touch);
             
             auto& ptr = input.GetPointer(slot);
             ptr.isDown = true;
@@ -79,6 +80,8 @@
         if(input.PointerSlotIsActive((uintptr_t)touch)) {
             uint32_t slot = input.GetPointerSlot((uintptr_t)touch);
             auto& ptr = input.GetPointer(slot);
+            
+            input.RecordPointerInput(lynx::input::PointerType::Touch);
             
             CGPoint loc = [touch locationInView:self];
             float scale = self.contentScaleFactor;

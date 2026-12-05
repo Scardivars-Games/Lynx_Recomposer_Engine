@@ -1590,7 +1590,12 @@ void PhysicsSystem2D::resolveCollision(
     const bool dynamicB =
         rigidbodyB && !rigidbodyB->isStatic && !proxyB.solverFrozen;
 
-    if(manifold.containment != physics::Containment2D::None) {
+    const bool kinematicA = dynamicA && rigidbodyA->isKinematic;
+    const bool kinematicB = dynamicB && rigidbodyB->isKinematic;
+    const bool bothKinematic = kinematicA && kinematicB;
+    const bool realistic = p_physicsOptions->solveRealisticCollision;
+
+    if(!bothKinematic && manifold.containment != physics::Containment2D::None) {
         // La contención es una violación más fuerte que una penetración común:
         // repartir el MTV por masas mueve también el volumen contenedor y puede
         // dejar al cuerpo pequeño todavía dentro. La salida pertenece completa
@@ -1720,33 +1725,54 @@ void PhysicsSystem2D::resolveCollision(
         return;
     }
 
-    const bool kinematicA = dynamicA && rigidbodyA->isKinematic;
-    const bool kinematicB = dynamicB && rigidbodyB->isKinematic;
+    const auto requestedMotion = [&](const auto& proxy, const auto& rigidbody) {
+        const Entity entity = proxy.entity;
+        vec2 movement = m_requestedTranslations[entity];
+        if(m_hasTeleport[entity]) {
+            movement += m_teleportTargets[entity] - rigidbody.prevPosition;
+        }
+        return movement;
+    };
 
-    if(kinematicA && kinematicB) {
-        const vec2 separationA =
-            manifold.normal * (manifold.penetration * 0.5f);
-        const vec2 separationB = separationA * -1.0f;
+    if(bothKinematic && !realistic) {
+        using lynx::maths::vector::dot;
+        const vec2& normal = manifold.normal;
+        const float normalA = dot(proxyA.motionVelocity, normal);
+        const float normalB = dot(proxyB.motionVelocity, normal);
+        const float closingSpeed = normalB - normalA;
+        float approachA = std::max(0.0f, -normalA);
+        float approachB = std::max(0.0f, normalB);
 
-        m_accumulatedTransformOrder[proxyA.entity].translation +=
-            static_cast<vec3>(separationA);
-        m_accumulatedTransformOrder[proxyB.entity].translation +=
-            static_cast<vec3>(separationB);
-        translateProxy(proxyA, separationA);
-        translateProxy(proxyB, separationB);
-
-        const float relativeNormalVelocity = lynx::maths::vector::dot(
-            proxyA.motionVelocity - proxyB.motionVelocity,
-            manifold.normal
-        );
-
-        if(relativeNormalVelocity < 0.0f) {
-            const vec2 correction =
-                manifold.normal * (-relativeNormalVelocity * 0.5f);
-            proxyA.motionVelocity += correction;
-            proxyB.motionVelocity -= correction;
+        if(closingSpeed <= 0.0f && manifold.penetration > 0.0f) {
+            // La velocidad del solver puede haber sido corregida ya. Para
+            // separar el solapamiento se conserva la intención del movimiento.
+            approachA = std::max(0.0f, -dot(requestedMotion(proxyA, *rigidbodyA), normal));
+            approachB = std::max(0.0f, dot(requestedMotion(proxyB, *rigidbodyB), normal));
         }
 
+        const float totalApproach = approachA + approachB;
+        const float weightA = totalApproach > 0.0f ? approachA / totalApproach : 0.5f;
+        const float weightB = 1.0f - weightA;
+
+        const auto correct = [&](auto& proxy, const vec2& outward, float weight) {
+            if(weight == 0.0f) {
+                return;
+            }
+
+            if(manifold.penetration > 0.0f) {
+                const vec2 separation = outward * (manifold.penetration * weight);
+                m_accumulatedTransformOrder[proxy.entity].translation +=
+                    static_cast<vec3>(separation);
+                translateProxy(proxy, separation);
+            }
+
+            if(closingSpeed > 0.0f) {
+                proxy.motionVelocity += outward * (closingSpeed * weight);
+            }
+        };
+
+        correct(proxyA, normal, weightA);
+        correct(proxyB, normal * -1.0f, weightB);
         return;
     }
 
@@ -1810,11 +1836,7 @@ void PhysicsSystem2D::resolveCollision(
         return;
     }
 
-    if(
-        dynamicA &&
-        dynamicB &&
-        p_physicsOptions->solveRealisticCollision
-    ) {
+    if(realistic) {
         constexpr float minimumMass = 0.0001f;
         constexpr float movementEpsilon = 0.0001f;
         constexpr float momentumEpsilon = 0.0001f;
@@ -1823,7 +1845,7 @@ void PhysicsSystem2D::resolveCollision(
         const float massA = std::max(rigidbodyA->mass, minimumMass);
         const float massB = std::max(rigidbodyB->mass, minimumMass);
 
-        const float approachA = std::max(
+        float approachA = std::max(
             0.0f,
             -lynx::maths::vector::dot(
                 proxyA.motionVelocity,
@@ -1831,13 +1853,27 @@ void PhysicsSystem2D::resolveCollision(
             )
         );
 
-        const float approachB = std::max(
+        float approachB = std::max(
             0.0f,
             lynx::maths::vector::dot(
                 proxyB.motionVelocity,
                 manifold.normal
             )
         );
+
+        if(
+            bothKinematic && manifold.penetration > 0.0f &&
+            approachA <= movementEpsilon && approachB <= movementEpsilon
+        ) {
+            // Un teletransporte puede causar penetración sin velocidad de barrido.
+            const float updatesPerSecond = static_cast<float>(p_physicsOptions->updatedPerSecond);
+            approachA = std::max(0.0f, -lynx::maths::vector::dot(
+                requestedMotion(proxyA, *rigidbodyA), manifold.normal
+            )) * updatesPerSecond;
+            approachB = std::max(0.0f, lynx::maths::vector::dot(
+                requestedMotion(proxyB, *rigidbodyB), manifold.normal
+            )) * updatesPerSecond;
+        }
 
         // Driver identifica qué cuerpo generó el acercamiento. La normal SAT
         // siempre expulsa A de B, por eso los signos de A y B son opuestos.
@@ -1931,7 +1967,9 @@ void PhysicsSystem2D::resolveCollision(
         if(driver == CollisionDriver::A && !aCanPushB) {
             const float velocityIntoB =
                 lynx::maths::vector::dot(
-                    proxyA.motionVelocity,
+                    bothKinematic
+                        ? proxyA.motionVelocity - proxyB.motionVelocity
+                        : proxyA.motionVelocity,
                     manifold.normal
                 );
 
@@ -1940,7 +1978,7 @@ void PhysicsSystem2D::resolveCollision(
 
                 const float rigidbodyVelocityIntoB =
                     lynx::maths::vector::dot(rigidbodyA->velocity, manifold.normal);
-                if(rigidbodyVelocityIntoB < 0.0f) {
+                if(!bothKinematic && rigidbodyVelocityIntoB < 0.0f) {
                     rigidbodyA->velocity -=
                         manifold.normal * rigidbodyVelocityIntoB;
                 }
@@ -1950,7 +1988,9 @@ void PhysicsSystem2D::resolveCollision(
 
             const float velocityIntoA =
                 lynx::maths::vector::dot(
-                    proxyB.motionVelocity,
+                    bothKinematic
+                        ? proxyB.motionVelocity - proxyA.motionVelocity
+                        : proxyB.motionVelocity,
                     normalB
                 );
 
@@ -1959,7 +1999,7 @@ void PhysicsSystem2D::resolveCollision(
 
                 const float rigidbodyVelocityIntoA =
                     lynx::maths::vector::dot(rigidbodyB->velocity, normalB);
-                if(rigidbodyVelocityIntoA < 0.0f) {
+                if(!bothKinematic && rigidbodyVelocityIntoA < 0.0f) {
                     rigidbodyB->velocity -=
                         normalB * rigidbodyVelocityIntoA;
                 }
@@ -2011,6 +2051,7 @@ void PhysicsSystem2D::resolveCollision(
                 // el contacto mediante una orden, el impulso sólo modifica el
                 // movimiento interno de este tick y nunca Rigidbody::velocity.
                 const bool transientImpulse =
+                    bothKinematic ||
                     commandedApproachA > movementEpsilon ||
                     commandedApproachB > movementEpsilon ||
                     manifold.usedAngularSweep;

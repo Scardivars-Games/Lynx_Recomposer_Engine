@@ -249,6 +249,7 @@ namespace lynx::window {
                         auto& ptr = input.GetPointer(0); //Mouse es siempre 0
                         ptr.type = lynx::input::PointerType::Mouse;
                         ptr.isDown = (type == NSEventTypeLeftMouseDown);
+                        input.RecordPointerInput(lynx::input::PointerType::Mouse);
                         break;
                     }
                         
@@ -256,6 +257,7 @@ namespace lynx::window {
                     case NSEventTypeRightMouseUp:
                     case NSEventTypeRightMouseDown:
                         input.GetPointerState().rightClick = (type == NSEventTypeRightMouseDown);
+                        input.RecordPointerInput(lynx::input::PointerType::Mouse);
                         break;
                         
                     //Puntero del mouse
@@ -269,11 +271,14 @@ namespace lynx::window {
                         auto& ptr = input.GetPointer(0);
                         ptr.x = local.x * scale;
                         ptr.y = local.y * scale;
+                        
+                        input.RecordPointerInput(lynx::input::PointerType::Mouse);
                         break;
                     }
                         
                     case NSEventTypeScrollWheel:
                         input.GetPointerState().scrollWheel = [event scrollingDeltaY];
+                        input.RecordPointerInput(lynx::input::PointerType::Mouse);
                         break;
                         
                     default:
@@ -319,60 +324,3 @@ namespace lynx::window {
 }
 
 #endif
-
-/*
-class WindowNativeMacOS : public GameWindow::WindowNative {
-public:
-    NSWindow* nativeWindow = nil;
-    MTKView* nativeView = nil;
-    bool closeRequested = false;
-    AppDelegate* appDelegate = nil;
-    
-    WindowNativeMacOS(int width, int height, const std::string& title, IlenWindowPropertiesFlags windowProperties){
-       
-    }
-
-};
-
-GameWindow::GameWindow(void* metadata){
-    auto* meta = (lynx::application::ApplicationMetadata*)metadata;    
-    s_width = meta->startWidth;
-    s_height = meta->startHeight;
-    
-    s_pNative = new WindowNativeMacOS(s_width, s_height, meta->applicationName, meta->windowPropertiesFlags);
-}
-
-void GameWindow::processEvents(){
-    if(s_pNative){
-        s_pNative -> pollEvents();
-    }
-}
-
-bool GameWindow::shouldClose(){
-    if(s_pNative){
-        return s_pNative->shouldClose();
-    }
-    
-    return true;
-}
-
-void* GameWindow::getWindow(){
-    if(s_pNative){
-        return s_pNative->getNativeWindow();
-    }
-    
-    return nullptr;
-}
-
-void* GameWindow::getSurface(){
-    if(s_pNative){
-        return s_pNative->getNativeView();
-    }
-    
-    return nullptr;
-}
-#endif //TARGET_OS_OSX
-
-#endif //__APPLE__
-*/
-

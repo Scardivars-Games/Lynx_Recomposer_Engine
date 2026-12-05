@@ -51,25 +51,36 @@ namespace {
         return proxy;
     }
 
-    bool testPhysicsUpdate(bool trigger) {
+    struct PhysicsFixture {
         lynx::EngineContext context{};
-        context.runtimeConfiguration = std::make_unique<lynx::core::RuntimeConfiguration>();
-        context.runtimeConfiguration->ecs.initialEntityCapacity = 16;
-        auto& options = context.runtimeConfiguration->physics;
-        options.updatedPerSecond = 60.0;
-        options.collisionMatrix[0] = static_cast<uint32_t>(LayerSystem::Default);
-
-        context.p_jobSystem = std::make_unique<lynx::job_system::JobSystem>();
-        context.p_jobSystem->Initializate();
-        context.p_coordinator = std::make_unique<lynx::ecs::ECSCoordinator>();
-        auto& ecs = *context.p_coordinator;
-        ecs.init(&context);
-        ecs.registerComponent<EntityMetadataComponent>();
-        ecs.registerComponent<TransformComponent>();
-        ecs.registerComponent<TransformOrder>();
-
         lynx::ecs::systems::PhysicsSystem2D physics;
-        physics.Init(&context);
+
+        explicit PhysicsFixture(bool realistic = false) {
+            context.runtimeConfiguration = std::make_unique<lynx::core::RuntimeConfiguration>();
+            context.runtimeConfiguration->ecs.initialEntityCapacity = 16;
+            auto& options = context.runtimeConfiguration->physics;
+            options.updatedPerSecond = 60.0;
+            options.collisionMatrix[0] = static_cast<uint32_t>(LayerSystem::Default);
+            options.solveRealisticCollision = realistic;
+
+            context.p_jobSystem = std::make_unique<lynx::job_system::JobSystem>();
+            context.p_jobSystem->Initializate();
+            context.p_coordinator = std::make_unique<lynx::ecs::ECSCoordinator>();
+            auto& ecs = *context.p_coordinator;
+            ecs.init(&context);
+            ecs.registerComponent<EntityMetadataComponent>();
+            ecs.registerComponent<TransformComponent>();
+            ecs.registerComponent<TransformOrder>();
+            physics.Init(&context);
+        }
+
+        ~PhysicsFixture() { context.p_jobSystem->StopJobSystem(); }
+    };
+
+    bool testPhysicsUpdate(bool trigger) {
+        PhysicsFixture fixture;
+        auto& ecs = *fixture.context.p_coordinator;
+        auto& physics = fixture.physics;
         const auto wall = ecs.createEntity();
         ecs.setComponent(wall, TransformComponent{});
         ecs.setComponent(wall, Rigidbody2D{.isStatic = true});
@@ -100,7 +111,59 @@ namespace {
                 "crossing trigger publishes exit on the following tick");
         }
 
-        context.p_jobSystem->StopJobSystem();
+        return success;
+    }
+
+    bool testKinematicContact(
+        bool realistic, float targetMass, float targetMotion,
+        float expectedDriver, float expectedTarget, std::string_view description,
+        bool teleport = false, bool reverseOrder = false
+    ) {
+        PhysicsFixture fixture(realistic);
+        auto& ecs = *fixture.context.p_coordinator;
+        auto& physics = fixture.physics;
+
+        const auto first = ecs.createEntity();
+        const auto second = ecs.createEntity();
+        const auto driver = reverseOrder ? second : first;
+        const auto target = reverseOrder ? first : second;
+        ecs.setComponent(driver, TransformComponent{.position = vec3{-3.0f, 0.0f, 0.0f}});
+        ecs.setComponent(driver, Rigidbody2D{.isKinematic = true});
+        ecs.setComponent(driver, CircleCollider2D{});
+        ecs.setComponent(target, TransformComponent{});
+        ecs.setComponent(target, Rigidbody2D{.mass = targetMass, .isKinematic = true});
+        ecs.setComponent(target, BoxCollider2D{});
+
+        // Las órdenes publicadas por Translate y SetPosition entran al fixed update aquí.
+        PhysicsOrder driverOrder{};
+        driverOrder.hasOrders = true;
+        if(teleport) {
+            driverOrder.hasTeleport = true;
+            driverOrder.targetPosition = vec2{-0.75f, 0.0f};
+        } else {
+            driverOrder.accumulatedTranslation = vec2{4.0f, 0.0f};
+        }
+        ecs.setComponent(driver, std::move(driverOrder));
+        ecs.setComponent(target, PhysicsOrder{
+            .accumulatedTranslation = vec2{targetMotion, 0.0f},
+            .hasOrders = true
+        });
+
+        physics.entities = {driver, target};
+        physics.Update();
+        const auto translationX = [&](auto entity) {
+            const auto* order = ecs.getComponent<TransformOrder>(entity);
+            return order ? order->translation.x : 0.0f;
+        };
+        bool success = expect(
+            near(translationX(driver), expectedDriver) && near(translationX(target), expectedTarget),
+            description
+        );
+        success &= expect(
+            ecs.getComponent<Rigidbody2D>(driver)->velocity.x == 0.0f &&
+            ecs.getComponent<Rigidbody2D>(target)->velocity.x == 0.0f,
+            "kinematic contact does not store physical velocity"
+        );
         return success;
     }
 }
@@ -206,5 +269,23 @@ int main() {
 
     success &= testPhysicsUpdate(false);
     success &= testPhysicsUpdate(true);
+    success &= testKinematicContact(false, 500.0f, 0.0f, 2.0f, 0.0f,
+        "simple resolution leaves the stationary kinematic body in place");
+    success &= testKinematicContact(false, 1.0f, 0.0f, 2.0f, 0.0f,
+        "simple resolution is independent of mass", false, true);
+    success &= testKinematicContact(false, 1.0f, 1.0f, 3.0f, 1.0f,
+        "simple resolution preserves the leading body's command");
+    success &= testKinematicContact(false, 1.0f, -4.0f, 1.0f, -1.0f,
+        "simple resolution stops both inward commands in a head-on collision");
+    success &= testKinematicContact(true, 500.0f, 0.0f, 2.0f, 0.0f,
+        "realistic resolution blocks a light body against a much heavier body");
+    success &= testKinematicContact(true, 2.0f, 0.0f, 2.0f + 2.0f / 3.0f, 2.0f / 3.0f,
+        "realistic resolution distributes the response using the masses");
+    success &= testKinematicContact(true, 500.0f, 1.0f, 3.0f, 1.0f,
+        "realistic resolution preserves the heavy leading body's command");
+    success &= testKinematicContact(false, 1.0f, 0.0f, 2.0f, 0.0f,
+        "simple resolution corrects the kinematic body teleported into contact", true);
+    success &= testKinematicContact(true, 500.0f, 0.0f, 2.0f, 0.0f,
+        "realistic resolution applies the mass limit to a teleport overlap", true);
     return success ? 0 : 1;
 }

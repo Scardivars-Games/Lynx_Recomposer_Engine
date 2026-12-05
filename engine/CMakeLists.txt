@@ -203,6 +203,10 @@ if(APPLE)
     endif()
     list(APPEND LRE_PLATFORM_SOURCES ${LRE_TARGET_PLATFORM_SOURCES})
 
+    set_property(
+        SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/Platform/apple/input/input_vibration.mm"
+        APPEND PROPERTY COMPILE_OPTIONS "-fobjc-arc"
+    )
 elseif(LINUX)
     file(GLOB_RECURSE LRE_LINUX_SOURCES CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/src/Platform/linux/*.cpp"
@@ -277,6 +281,8 @@ if(NOT LRE_ENGINE_XCFRAMEWORK)
             "-framework Metal"
             "-framework QuartzCore"
             "-framework GameController"
+            "-framework CoreHaptics"
+            "-framework AudioToolbox"
         )
 
         if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
@@ -478,7 +484,7 @@ endif()
 #INSTALACION DE LA BIBLIOTECA
 
 if(NOT LRE_ENGINE_XCFRAMEWORK)
-    install(TARGETS lre_engine lre_build_config 
+    install(TARGETS lre_engine
         EXPORT LynxRecomposerEngineTargets
         RUNTIME DESTINATION bin
         LIBRARY DESTINATION lib
@@ -490,6 +496,18 @@ if(NOT LRE_ENGINE_XCFRAMEWORK)
 
     set_target_properties(lre_build_config PROPERTIES EXPORT_NAME BuildConfig)
     set(lre_package_dir "lib/cmake/LynxRecomposerEngine")
+
+    install(TARGETS lre_build_config EXPORT LynxRecomposerEngineBuildConfigTargets)
+    install(EXPORT LynxRecomposerEngineBuildConfigTargets
+        NAMESPACE Lynx::
+        DESTINATION "${lre_package_dir}"
+    )
+
+    if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+        install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../toolchains/ios.toolchain.cmake"
+            DESTINATION toolchains
+        )
+    endif()
 
     install(EXPORT LynxRecomposerEngineTargets 
         FILE LynxRecomposerEngineTargets.cmake

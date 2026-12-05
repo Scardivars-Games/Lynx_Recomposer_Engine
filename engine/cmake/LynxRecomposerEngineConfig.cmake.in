@@ -3,10 +3,52 @@
 set_and_check(LRE_TOOLS_DIR "${PACKAGE_PREFIX_DIR}/bin")
 set_and_check(LRE_ENGINE_SCHEMA_FILE "${PACKAGE_PREFIX_DIR}/share/lynx/schemas/engine_defaults.meta_lynxschema")
 set_and_check(LRE_ENGINE_DEFAULT_ASSET_MANIFEST "${PACKAGE_PREFIX_DIR}/share/lynx/manifests/assets_defaults.meta_lynxmanifest")
-set_and_check(LRE_ENGINE_BINARY_ASSET_DIR "${PACKAGE_PREFIX_DIR}/share/lynx/engine_assets/@LRE_ASSET_TARGET_NAME@")
+set(_lynx_xcframework "${PACKAGE_PREFIX_DIR}/lib/LynxRecomposer.xcframework")
+set(_lynx_asset_target "@LRE_ASSET_TARGET_NAME@")
+set(_lynx_build_config "LynxRecomposerEngineBuildConfigTargets")
+
+if(EXISTS "${_lynx_xcframework}/Info.plist")
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+        message(FATAL_ERROR "This Lynx SDK requires the iOS toolchain.")
+    endif()
+
+    if(PLATFORM STREQUAL "SIMULATOR")
+        set(_lynx_asset_target "iOS-simulator")
+    elseif(PLATFORM STREQUAL "OS64")
+        set(_lynx_asset_target "iOS")
+    else()
+        message(FATAL_ERROR "PLATFORM must be OS64 or SIMULATOR.")
+    endif()
+    string(PREPEND _lynx_build_config "${PLATFORM}-")
+endif()
+
+set_and_check(LRE_ENGINE_BINARY_ASSET_DIR "${PACKAGE_PREFIX_DIR}/share/lynx/engine_assets/${_lynx_asset_target}")
 
 include(CMakeFindDependencyMacro)
 find_dependency(Threads)
 
-include("${CMAKE_CURRENT_LIST_DIR}/LynxRecomposerEngineTargets.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/${_lynx_build_config}.cmake")
+
+if(EXISTS "${_lynx_xcframework}/Info.plist")
+    if(NOT TARGET Lynx::Engine)
+        add_library(Lynx::Engine STATIC IMPORTED)
+        set_target_properties(Lynx::Engine PROPERTIES IMPORTED_LOCATION "${_lynx_xcframework}")
+        target_link_libraries(Lynx::Engine INTERFACE
+            Lynx::BuildConfig
+            Threads::Threads
+            "-framework Foundation"
+            "-framework UIKit"
+            "-framework QuartzCore"
+            "-framework Metal"
+            "-framework MetalKit"
+            "-framework GameController"
+        )
+    endif()
+else()
+    include("${CMAKE_CURRENT_LIST_DIR}/LynxRecomposerEngineTargets.cmake")
+endif()
+
+unset(_lynx_xcframework)
+unset(_lynx_asset_target)
+unset(_lynx_build_config)
 check_required_components(LynxRecomposerEngine)

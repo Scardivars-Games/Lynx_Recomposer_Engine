@@ -3,6 +3,11 @@
 #include <lynx/headers/lynx_logs.h>
 #include <lynx/input/input_buffer.h>
 
+namespace lynx::input {
+    void SyncAppleGamepads();
+    GCController* GetAppleGamepad(int slot);
+}
+
 inline void AddGameControllerNotifications() {
     
     //Notificar a la app de conexión del control
@@ -10,6 +15,7 @@ inline void AddGameControllerNotifications() {
                                                     object:nil
                                                     queue:[NSOperationQueue mainQueue]
                                                   usingBlock:^(NSNotification *note){
+        lynx::input::SyncAppleGamepads();
         LYNX_LOG_P("APPLE_GAMEPADS", "Gamepad connectado %s", [[(GCController*)note.object vendorName] UTF8String]);
     }];
     
@@ -17,21 +23,28 @@ inline void AddGameControllerNotifications() {
                                             object:nil
                                             queue:[NSOperationQueue mainQueue]
                                                   usingBlock:^(NSNotification *note) {
+        lynx::input::SyncAppleGamepads();
         LYNX_LOG_P("APPLE_GAMEPADS", "Gamepad desconected %s", [[(GCController*)note.object vendorName] UTF8String]);
     }];
+
+    lynx::input::SyncAppleGamepads();
 };
 
 inline void UpdateGamePadsApple() {
     using namespace lynx::input;
     auto& input = lynx::input::InputBuffer::Get();
-    NSArray<GCController *> *controllers = [GCController controllers];
+
+    SyncAppleGamepads();
     
-    for(int i = 0; i < controllers.count && i < lynx::input::MAX_CONTROLLER; i++){
-        GCController *controller = controllers[i];
-        GCExtendedGamepad *profile = [controller extendedGamepad];
-        
-        if(!profile) continue; //Este mando no cumple lo esperado
+    for(int i = 0; i < lynx::input::MAX_CONTROLLER; i++){
+        GCController *controller = GetAppleGamepad(i);
+        if(!controller) continue;
+
         auto& gp = input.GetGamepad(i);
+        gp.connected = true;
+
+        GCExtendedGamepad *profile = [controller extendedGamepad];
+        if(!profile) continue; //Este mando no cumple lo esperado
         
         gp.buttons.reset();
         

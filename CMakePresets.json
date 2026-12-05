@@ -161,11 +161,11 @@
                 },
                 {
                     "type": "build",
-                    "name": "sdk-macos-build"
+                    "name": "sdk-release-macos-build"
                 },
                 {
                     "type": "build",
-                    "name": "sdk-macos-install"
+                    "name": "sdk-release-macos-install"
                 }
             ]
         },

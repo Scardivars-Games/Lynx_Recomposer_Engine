@@ -2,6 +2,7 @@
 
 #include <lynx/input/input_buffer.h>
 #include <lynx/core/engine_context.h>
+#include <lynx/input/input_vibration.h>
 #include <lynx/maths/vector.h>
 
 using namespace lynx::maths::vector;
@@ -35,6 +36,8 @@ namespace lynx::engine::api {
             static vec2 GetGamepadAxis(lynx::input::GamepadAxis axis, int index = 0);
             static float GetGamepadValue(lynx::input::GamepadSpecialValues value, int index = 0);
 
+            //Vibración
+            static bool Vibrate(float intensity, lynx::input::HapticEvent event = {});
         private:
             static lynx::input::InputBuffer* inputBuffer;
             static lynx::input::Pointer* mouse;
