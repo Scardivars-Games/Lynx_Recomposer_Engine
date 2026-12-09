@@ -2,11 +2,14 @@
 #include <lynx/window/window.h>
 #include <lynx/transform/transform_component.h>
 #include <lynx_public/API/transform_api.h>
+#include "lynx/camera/camera_components.h"
 
 using namespace lynx::ecs;
 using namespace lynx::engine::api;
 using namespace lynx::maths;
 using namespace lynx::ecs::components;
+
+lynx::ecs::components::CameraComponent* lynx::engine::api::CameraAPI::mainCamera = nullptr;
 
 void CameraAPI::Init(const lynx::EngineContext* context) {
     p_coordinator = context->p_coordinator.get();

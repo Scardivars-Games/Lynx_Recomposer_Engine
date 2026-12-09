@@ -22,6 +22,7 @@ namespace lynx::enumerations {
         LYNX_FILE_TYPE_ASSETS_MANIFEST,
         LYNX_FILE_TYPE_SCENE,
         LYNX_FILE_TYPE_PREFAB,
+        LYNX_FILE_TYPE_AUDIO,
         LYNX_FILE_TYPE_NONE //Relativo a assets en este caso.
     };
 

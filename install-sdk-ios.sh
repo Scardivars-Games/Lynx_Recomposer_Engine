@@ -62,7 +62,8 @@ for platform in OS64 SIMULATOR; do
         -DLYNX_OPTIMIZED_BUILD_FLAGS=ON \
         -DLRE_BUILD_GAME_PROJECT=OFF \
         -DLRE_BUILD_ENGINE_ASSETS=ON \
-        -DLRE_TOOLS_USE_BUNDLED_ASSIMP=ON
+        -DLRE_TOOLS_USE_BUNDLED_ASSIMP=ON \
+	-DLRE_TOOLS_USE_BUNDLED_FFMPEG=ON
 
     cmake --build "$build_dir" --target lre_workspace --parallel "$jobs"
     cmake --install "$build_dir" --prefix "$stage/$platform"

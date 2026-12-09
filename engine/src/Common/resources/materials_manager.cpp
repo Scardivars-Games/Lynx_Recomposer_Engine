@@ -69,7 +69,7 @@ namespace lynx::resources::materials {
         lynx::binary::headers::LynxMaterialHeader header{};
         file.read(reinterpret_cast<char*>(&header), sizeof(header));
 
-        if (std::string(header.magicNumber) != "LAIRETAM_NELI") {
+        if (std::string(header.magicNumber) != "LAIRETAM_XNYL") {
             LYNX_ERROR_P(DEBUG_PREFIX, "Binary in route %s is not a valid material.", matBinarySource.c_str());
             return;
         }

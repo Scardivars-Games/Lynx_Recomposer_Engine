@@ -67,6 +67,7 @@ set(LRE_ENGINE_ASSET_STAMP "${LRE_ENGINE_BINARY_ASSET_DIR}/.build_complete" CACH
 set(LRE_BUILD_ENGINE_ASSETS ON CACHE BOOL "Create the LRE engine asset target")
 option(LRE_BUILD_GAME_PROJECT "Build the game project" ON)
 option(LRE_TOOLS_USE_BUNDLED_ASSIMP "Build native tools with bundled Assimp" OFF)
+option(LRE_TOOLS_USE_BUNDLED_FFMPEG "Build native tools with bundled FFmpeg" OFF)
 
 #Herramientas nativas al OS de compilación
 if(CMAKE_HOST_WIN32)
@@ -105,15 +106,17 @@ ExternalProject_Add(
     "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL:PATH=${LRE_TOOLS_DIR}"
     "-DBUILD_SHARED_LIBS:BOOL=OFF"
     "-DCMAKE_DISABLE_FIND_PACKAGE_assimp:BOOL=${LRE_TOOLS_USE_BUNDLED_ASSIMP}"
+    "-DLRE_TOOLS_USE_BUNDLED_FFMPEG:BOOL=${LRE_TOOLS_USE_BUNDLED_FFMPEG}"
 
-    BUILD_COMMAND "${CMAKE_COMMAND}" --build <BINARY_DIR> --config $<CONFIG>
+    #BUILD_COMMAND "${CMAKE_COMMAND}" --build <BINARY_DIR> --config $<CONFIG>
+    #BUILD_JOB_SERVER_AWARE TRUE
     BUILD_ALWAYS TRUE
     BUILD_BYPRODUCTS ${LRE_NATIVE_TOOL_BYPRODUCTS}
     INSTALL_COMMAND ""
 
     EXCLUDE_FROM_ALL TRUE
     LOG_CONFIGURE TRUE
-    LOG_BUILD TRUE
+    #LOG_BUILD TRUE
 )
 
 add_custom_target(lre_tools DEPENDS lre_tools_build)

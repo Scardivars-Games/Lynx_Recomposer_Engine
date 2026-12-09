@@ -1,6 +1,7 @@
 #include <lynx/core/filemanager.h>
 #include <lynx/headers/lynx_logs.h>
 #include <lynx/job_system/job_system.h>
+#include "lynx/headers/enumerations.h"
 
 
 using namespace lynx::core;
@@ -35,6 +36,9 @@ std::filesystem::path getFilePath(LYNX_FILE_TYPE category){
             break;
         case LYNX_FILE_TYPE_PREFAB:
             resourceSpecificFolder = "prefabs";
+            break;
+        case LYNX_FILE_TYPE_AUDIO:
+            resourceSpecificFolder = "audio";
             break;
         default:
             LYNX_EXECUTE_ERROR_P("FILE_MANAGER", "Dada una categoría desconocida");

@@ -14,6 +14,7 @@
 #include <lynx/headers/maths.h>
 #include <lynx/resources/binary_headers.h>
 #include <lynx/headers/lynx_logs.h>
+#include "lynx/core/runtime_configuration.h"
 
 namespace lynx::resources::scene {
 
@@ -128,6 +129,14 @@ namespace lynx::resources::scene {
             AsyncOperationPtr m_currentAsyncOp;
             SceneID m_loadingSceneID;
             std::vector<Entity> m_pendingEntities;
+
+            //Precarga de audios
+            void GatherAudioPreloads();
+            std::vector<lynx::resources::AssetID> CollectAudioPreloads(
+                const std::vector<Entity>& entities);
+            void PreloadAudioClip(lynx::resources::AssetID id);
+            std::vector<lynx::resources::AssetID> m_audioPreloads;
+            std::size_t m_audioPreloadsProcessed = 0;
 
             //Escena activa
             SceneID m_activeSceneID = 0;

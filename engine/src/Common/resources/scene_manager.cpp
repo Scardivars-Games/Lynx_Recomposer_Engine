@@ -1,6 +1,7 @@
 #include <lynx/resources/scene_manager.h>
 #include <lynx/headers/ecs_components.h>
 #include <lynx/core/filemanager.h>
+#include <lynx/resources/audio_manager.h>
 //#include <manifests/generated_serializers.inl>
 #include <fstream>
 #include <algorithm>
@@ -9,6 +10,8 @@
 #include <unordered_set>
 #include <lynx/core/application.h>
 #include <utility>
+#include "lynx/audio/audio_components.h"
+#include "lynx/core/runtime_configuration.h"
 
 using namespace lynx::resources::scene;
 
@@ -83,7 +86,7 @@ SceneManager::ParsedScene SceneManager::ReadSceneFile(const std::string& path) {
     };
     lynx::binary::headers::LynxSceneHeader header{};
     read(&header, sizeof(header));
-    if (std::string_view(header.magicNumber, 10) != "ENECS_NELI" || header.version != 1 || header.totalEntities > application::Application::getEngineContext()->runtimeConfiguration->ecs.initialEntityCapacity)
+    if (std::string_view(header.magicNumber, 10) != "ENECS_XNYL" || header.version != 1 || header.totalEntities > application::Application::getEngineContext()->runtimeConfiguration->ecs.initialEntityCapacity)
         throw std::runtime_error("Cabecera de escena inválida: " + path);
     ParsedScene scene;
     scene.uuids.resize(header.totalEntities);
@@ -222,6 +225,7 @@ void SceneManager::Update(float dt) {
                 m_activeSceneID = 0;
             }
             m_pendingEntities = InstantiateScene(scene);
+            GatherAudioPreloads();
             m_currentAsyncOp->phase = AsyncLoadingPhase::WaitingForSystems;
         } catch (const std::exception& error) {
             LYNX_ERROR_P(DEBUG_PREFIX, "Error cargando escena: %s", error.what());
@@ -232,14 +236,28 @@ void SceneManager::Update(float dt) {
     }
 
     if(m_currentAsyncOp->phase == AsyncLoadingPhase::WaitingForSystems) {
-        auto status = p_context->p_assetsManager->getAssetLoadStatus();
-        if(status >= 0.99) {
-            //La carga se ha completado
+        if(m_audioPreloadsProcessed < m_audioPreloads.size()) {
+            PreloadAudioClip(m_audioPreloads[m_audioPreloadsProcessed]);
+            ++m_audioPreloadsProcessed;
+        }
+
+        const float assetProgress = p_context->p_assetsManager->getAssetLoadStatus();
+        const bool audioDone = m_audioPreloadsProcessed == m_audioPreloads.size();
+        float progress = assetProgress;
+
+        if(!m_audioPreloads.empty()) {
+            const float audioProgress = static_cast<float>(m_audioPreloadsProcessed)
+                                    / static_cast<float>(m_audioPreloads.size());
+
+            // getAssetLoadStatus() promedia mesh, pipelines y texturas.
+            progress = (3.0f * assetProgress + audioProgress) / 4.0f;
+        }
+
+        m_currentAsyncOp->progress = 0.5f + 0.45f * progress;
+
+        if(assetProgress >= 0.99f && audioDone) {
             m_currentAsyncOp->progress = 0.95f;
             m_currentAsyncOp->phase = AsyncLoadingPhase::PendingActivation;
-        }else{
-            float newProg = 0.45f * status;
-            m_currentAsyncOp->progress = 0.5f + newProg;
         }
     }
 
@@ -325,6 +343,10 @@ std::vector<Entity> SceneManager::LoadPrefab(const std::string& name) {
         auto& activeSceneList = m_loadedScenes[m_activeSceneID];
         activeSceneList.insert(activeSceneList.end(), instancedEntities.begin(), instancedEntities.end());
     }
+
+    for(const auto id : CollectAudioPreloads(instancedEntities)) {
+        PreloadAudioClip(id);
+    }
     return instancedEntities;
 }
 
@@ -373,5 +395,40 @@ void SceneManager::SetActiveScene(const std::string& name) {
         SetActiveScene(m_nameToID[name]);
     } else {
         LYNX_WARNING_P(DEBUG_PREFIX, "Escena no encontrada para hacerla principal: %s", name.c_str());
+    }
+}
+
+void SceneManager::GatherAudioPreloads() {
+    m_audioPreloads = CollectAudioPreloads(m_pendingEntities);
+    m_audioPreloadsProcessed = 0;
+}
+
+std::vector<lynx::resources::AssetID> SceneManager::CollectAudioPreloads(
+    const std::vector<Entity>& entities
+) {
+    if(!p_context->p_audioManager || entities.empty()) return {};
+
+    auto* emitters = p_context->p_coordinator->getComponentArray<lynx::ecs::components::AudioEmitterComponent>();
+    if(!emitters) return {};
+
+    std::vector<lynx::resources::AssetID> clips;
+    std::unordered_set<lynx::resources::AssetID> uniqueClips;
+    for(const Entity entity : entities) {
+        const auto* emitter = emitters->getData(entity);
+        if(!emitter || !emitter->preloadClip || emitter->assetID == lynx::resources::InvalidAssetID) {
+            continue;
+        }
+
+        if(uniqueClips.insert(emitter->assetID).second) {
+            clips.push_back(emitter->assetID);
+        }
+    }
+
+    return clips;
+}
+
+void SceneManager::PreloadAudioClip(lynx::resources::AssetID id) {
+    if(p_context->p_audioManager->getAudioHandler(id).expired()) {
+        LYNX_WARNING_P(DEBUG_PREFIX, "No se pudo precargar el audio %u.", id);
     }
 }

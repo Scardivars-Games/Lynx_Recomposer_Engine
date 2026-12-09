@@ -5,40 +5,46 @@
 #include <vector>
 
 namespace lynx::binary::headers {
+    //Manifiesto
     struct LynxManifestHeader {
-        char magicNumber[20]; //LYNX_MANIFEST -> TSEFINAM_NELI
+        char magicNumber[20]; //LYNX_MANIFEST -> TSEFINAM_XNYL
         uint32_t version;
         uint32_t totalOfNamesToID;
         uint32_t totalOfModels;
         uint32_t totalOfTextures;
         uint32_t totalOfShaders;
         uint32_t totalOfMaterials;
+        uint32_t totalOfAudios;
     };
 
+    //Meshes
     struct LynxMeshHeader {
-        char magicNumber[20]; // LYNX_MESH -> HSEM_NELI
+        char magicNumber[20]; // LYNX_MESH -> HSEM_XNYL
         uint32_t version;
         uint32_t vertexCount;
         uint32_t indexCount;
     };
 
+    //Shaders
     struct LynxShaderHeader {
-        char magicNumber[20]; //LYNX_SHADER -> REDAHS_NELI
+        char magicNumber[20]; //LYNX_SHADER -> REDAHS_XNYL
         uint32_t version;
         uint32_t fileNameSize;
         uint32_t fileRouteSize;
         uint32_t shaderNameSize;
     };
 
+    //Materiales
     struct LynxMaterialHeader
     {
-        char magicNumber[20]; //LYNX_MATERIAL -> LAIRETAM_NELI
+        char magicNumber[20]; //LYNX_MATERIAL -> LAIRETAM_XNYL
         uint32_t version;
         uint32_t materialNameSize;
         uint32_t vertexFunctionSize;
         uint32_t fragmentFunctionSize;
     };
     
+    //Texturas
     struct alignas(4) LynxAtlasSpriteInfo {
         uint32_t id;
         float uvRect[4]; //[offsetX, offsetY, scaleX, scaleY].
@@ -51,7 +57,7 @@ namespace lynx::binary::headers {
     };
 
     struct LynxTextureHeader {
-        char magicNumber[20]; //LYNX_TEXTURE -> ERUTXET_NELI
+        char magicNumber[20]; //LYNX_TEXTURE -> ERUTXET_XNYL
         uint32_t version;
         uint32_t width;
         uint32_t height;
@@ -61,8 +67,9 @@ namespace lynx::binary::headers {
         uint32_t atlasSpriteCount; //Cuantos sprites posee este atlas (0 significa que es una textura simple).
     };
 
+    //Escenas
     struct LynxSceneHeader {
-        char magicNumber[20]; //LYNX_SCENE -> ENECS_NELI
+        char magicNumber[20]; //LYNX_SCENE -> ENECS_XNYL
         uint32_t version;
         uint32_t totalEntities;
         uint32_t totalComponentTypes;
@@ -73,5 +80,21 @@ namespace lynx::binary::headers {
         uint32_t entityCount = 0;
         std::vector<lynx::ecs::UUID> entityIDs;
         std::vector<char> rawData;
+    };
+
+    //Audio
+    enum class LynxAudioCodec: uint32_t {
+        PCM16LE = 1
+    };
+
+    struct LynxAudioHeader {
+        char magicNumber[20]; //LYNX_AUDIO -> OIDUA_XNYL
+        uint32_t version;
+        LynxAudioCodec codec;
+        uint32_t sampleRate;
+        uint32_t channels;
+        uint64_t frameCount;
+        uint64_t payloadOffset;
+        uint64_t payloadSize;
     };
 }

@@ -68,7 +68,7 @@ with tempfile.TemporaryDirectory() as temp:
         assert 'Ignorado:' not in result.stdout + result.stderr
         binary = (root / '.ilen-bin-data/scenes/test.ilenscene').read_bytes()
         magic, version, count, components = struct.unpack_from('<20sIII', binary)
-        assert magic.startswith(b'ENECS_NELI') and version == 1 and count == len(ids)
+        assert magic.rstrip(b'\0') == b'ENECS_XNYL' and version == 1 and count == len(ids)
         assert components == len(set().union(*(e['components'] for e in entities)))
         assert list(struct.unpack_from('<' + 'Q' * count, binary, 32)) == ids
 

@@ -4,6 +4,9 @@
 #include <lynx/job_system/job_system.h>
 #include <lynx/job_system/command_buffers.h>
 #include <lynx/core/runtime_configuration.h>
+#include <lynx/audio/audio_native.h>
+#include <lynx/audio/audio_runtime_state.h>
+#include <lynx/resources/audio_manager.h>
 
 namespace lynx::resources {
     class AssetsManager;
@@ -54,6 +57,9 @@ namespace lynx {
 
         //Resources Managers
         std::unique_ptr<lynx::resources::AssetsManager> p_assetsManager;
+        std::unique_ptr<lynx::audio::IAudioNative> p_audioNative;
+        std::unique_ptr<lynx::resources::audio::AudioManager> p_audioManager;
+        std::unique_ptr<lynx::audio::AudioRuntimeState> p_audioState;
         std::unique_ptr<lynx::resources::mesh::MeshManager> p_meshManager;
         std::unique_ptr<lynx::resources::shaders::ShaderManager> p_shaderManager;
         std::unique_ptr<lynx::resources::materials::MaterialManager> p_materialManager;

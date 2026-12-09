@@ -20,7 +20,7 @@ namespace lynx::engine::api {
 
             static void MakeMainCameraFollowThisEntity(lynx::ecs::Entity entityToFollow);
 
-            static inline lynx::ecs::components::CameraComponent* mainCamera = nullptr; //Para poder ser usado directamente por los scripts
+            static lynx::ecs::components::CameraComponent* mainCamera; //Para poder ser usado directamente por los scripts
         private:
             static void Init(const lynx::EngineContext* context);
             static void ResetMainCameraPointer();

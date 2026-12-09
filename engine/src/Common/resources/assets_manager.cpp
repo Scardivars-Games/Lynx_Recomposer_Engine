@@ -6,6 +6,7 @@
 #include <lynx/resources/texture_manager.h>
 #include <set>
 #include <vector>
+#include "lynx/resources/assets_elements.h"
 
 using namespace lynx::resources;
 using namespace lynx::core;
@@ -27,10 +28,11 @@ void AssetsManager::loadManifiest(EngineContext* engineContext) {
 
     file.read(reinterpret_cast<char*>(&header),sizeof(lynx::binary::headers::LynxManifestHeader));
 
-    if(std::string(header.magicNumber) != "TSEFINAM_NELI"){
+    if(std::string(header.magicNumber) != "TSEFINAM_XNYL"){
         LYNX_EXECUTE_ERROR_P(DEBUG_PREFIX, "Header of Manifest file is not compatible by magic number");
     }
 
+    m_friendlyNameToID.clear();
     m_friendlyNameToID.reserve(header.totalOfNamesToID);
     for(int i = 0; i < header.totalOfNamesToID; i++){
         uint32_t ID;
@@ -46,6 +48,7 @@ void AssetsManager::loadManifiest(EngineContext* engineContext) {
     }
 
     //Models
+    m_idToModelAsset.clear();
     m_idToModelAsset.reserve(header.totalOfModels);
     for(int i = 0; i < header.totalOfModels; i++){
         uint32_t ID;
@@ -61,6 +64,7 @@ void AssetsManager::loadManifiest(EngineContext* engineContext) {
     }
 
     //Textures
+    m_idToTextureAsset.clear();
     m_idToTextureAsset.reserve(header.totalOfTextures);
     for(int i = 0; i < header.totalOfTextures; i++){
         uint32_t ID;
@@ -76,6 +80,7 @@ void AssetsManager::loadManifiest(EngineContext* engineContext) {
     }
 
     //Shaders
+    m_idToShaderAsset.clear();
     m_idToShaderAsset.reserve(header.totalOfShaders);
     for(int i = 0; i < header.totalOfShaders; i++)
     {
@@ -92,6 +97,7 @@ void AssetsManager::loadManifiest(EngineContext* engineContext) {
     }
 
     //Materials
+    m_idToMaterialAsset.clear();
     m_idToMaterialAsset.reserve(header.totalOfMaterials);
     for(int i = 0; i < header.totalOfMaterials; i++)
     {
@@ -105,6 +111,23 @@ void AssetsManager::loadManifiest(EngineContext* engineContext) {
         file.read(&path[0], pathNameLenght);
 
         m_idToMaterialAsset.emplace(ID, MaterialAsset(ID, std::filesystem::path(path)));
+    }
+
+    //Audio
+    m_idToAudioAsset.clear();
+    m_idToAudioAsset.reserve(header.totalOfAudios);
+    for(int i = 0; i < header.totalOfAudios; i++)
+    {
+        uint32_t ID;
+        uint32_t pathNameLenght;
+
+        file.read(reinterpret_cast<char*>(&ID), sizeof(ID));
+        file.read(reinterpret_cast<char*>(&pathNameLenght), sizeof(pathNameLenght));
+
+        std::string path(pathNameLenght, '\0');
+        file.read(&path[0], pathNameLenght);
+
+        m_idToAudioAsset.emplace(ID, AudioAsset(ID, std::filesystem::path(path)));
     }
 
     isManifestLoaded = true;

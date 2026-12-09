@@ -97,7 +97,7 @@ namespace lynx::resources::shaders {
 
         file.read(reinterpret_cast<char*>(&header), sizeof(lynx::binary::headers::LynxShaderHeader));
 
-        if (std::string(header.magicNumber) != "REDAHS_NELI")
+        if (std::string(header.magicNumber) != "REDAHS_XNYL")
         {
             LYNX_ERROR_P(DEBUG_PREFIX, "Se solicito carga de un archivo que no tiene header válido de Shader. Ruta: %s", shaderBinRoute.c_str());
             return;

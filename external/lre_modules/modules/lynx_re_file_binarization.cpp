@@ -1,8 +1,10 @@
 #include <array>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <exception>
 #include <iostream>
-//#include <sstream>
+#include <memory>
 #include <filesystem>
 #include <fstream>
 #include <json/json.hpp>
@@ -30,7 +32,6 @@
 #include <lynx/job_system/job_system.h>
 #include <astcenc.h>
 #include <bc7enc.h>
-#include <set>
 #include <unordered_set>
 
 extern "C" {
@@ -87,7 +88,7 @@ const std::string LYNX_MATERIAL_PROPERTY_NAME = "name";
 const std::string LYNX_MATERIAL_PROPERTY_VALUE = "value";
 
 //Necesito una base de datos de extensiones soportadas y que tipo de asset es
-std::unordered_map<std::string, std::string> extensionToAssetType = {
+const std::unordered_map<std::string, std::string> extensionToAssetType = {
     //Models
     {".obj", "assets/models"},
     {".glb", "assets/models"},
@@ -122,7 +123,7 @@ std::unordered_map<std::string, std::string> extensionToAssetType = {
     {".meta_lynxscene", "scenes"}
 };
 
-std::unordered_map<std::string, std::string> folderToManifestAssetGroup = {
+const std::unordered_map<std::string, std::string> folderToManifestAssetGroup = {
     {"models", LYNX_ASSET_MANIFEST_MODEL},
     {"textures", LYNX_ASSET_MANIFEST_TEXTURES},
     {"shaders", LYNX_ASSET_MANIFEST_SHADERS},
@@ -170,30 +171,63 @@ struct AssetBuildOptions {
     std::filesystem::path predefinedManifest;
 };
 
-AssetBuildOptions parseBuildOptions(int argc, char* argv[]);
-
-void buildEngineAssets(const AssetBuildOptions& options);
-void buildProjectAssets(const AssetBuildOptions& options);
-
 using json = nlohmann::json;
 using file_route = std::filesystem::path;
 
-CompileTargetOptions actualCompileOption = CompileTargetOptions::Undefined;
+namespace {
+    using namespace lynx::resources;
 
-void createAndOrganizeFiles(std::filesystem::path lynxEngineFolder);
-void binarizeFiles(std::filesystem::path lynxEngineFolder);
-std::string generateFriendlyName(const std::string& filename);
-lynx::graphics::MeshData loadModelData(std::filesystem::path modelPath);
+    CompileTargetOptions actualCompileOption = CompileTargetOptions::Undefined;
+    lynx::job_system::JobSystem jobSystem;
 
-json readJsonFile(const file_route& path);
-void writeJsonFile(const file_route& path, const json& data);
-void copyDirectoryContents(const file_route& source, const file_route& destination);
-json mergeProjectManifest(const json& predefinedManifest, const json& currentProjectManifest);
-json createProjectOnlyManifest(const json& completeManifest, const json& predefinedManifest);
-void writeRuntimeAssetManifest(const json& completeManifest, const file_route& binaryAssetsFolder);
+    constexpr const char* ASSETS_MANIFEST_NAME = "assets.meta_lynxmanifest";
+    constexpr const char* BINARY_MANIFEST_NAME = "assets.lynxmanifest";
 
-lynx::job_system::JobSystem jobSystem;
-//std::mutex fileWrite;
+    const std::array<std::string, 5> MANIFEST_GROUPS = {
+        LYNX_ASSET_MANIFEST_MODEL,
+        LYNX_ASSET_MANIFEST_TEXTURES,
+        LYNX_ASSET_MANIFEST_AUDIO,
+        LYNX_ASSET_MANIFEST_MATERIALS,
+        LYNX_ASSET_MANIFEST_SHADERS
+    };
+
+    struct BinarizationPaths {
+        file_route root;
+        file_route sources;
+        file_route binaries;
+    };
+
+    struct AssetIndex {
+        std::unordered_map<std::string, uint32_t> names;
+        std::unordered_map<uint32_t, ModelAsset> models;
+        std::unordered_map<uint32_t, TextureAsset> textures;
+        std::unordered_map<uint32_t, ShaderAsset> shaders;
+        std::unordered_map<uint32_t, MaterialAsset> materials;
+        std::unordered_map<uint32_t, AudioAsset> audio;
+    };
+
+    struct TextureSettings {
+        bool compress = true;
+        std::vector<lynx::binary::headers::LynxAtlasSpriteInfo> sprites;
+    };
+
+    struct AudioImportResources {
+        AVFormatContext* input = nullptr;
+        AVCodecContext* decoder = nullptr;
+        AVPacket* packet = nullptr;
+        AVFrame* frame = nullptr;
+        SwrContext* converter = nullptr;
+
+        ~AudioImportResources() {
+            swr_free(&converter);
+            av_frame_free(&frame);
+            av_packet_free(&packet);
+            avcodec_free_context(&decoder);
+            avformat_close_input(&input);
+        }
+    };
+
+} // namespace
 
 namespace nlohmann {
     template <>
@@ -236,6 +270,59 @@ namespace lynx::maths::vector {
     }
 }
 
+namespace {
+int runBinarizer(int argc, char* argv[]);
+void initializeBinarizer();
+AssetBuildOptions parseBuildOptions(int argc, char* argv[]);
+void buildAssets(const AssetBuildOptions& options);
+void buildEngineAssets(const AssetBuildOptions& options);
+void buildProjectAssets(const AssetBuildOptions& options);
+void binarizeFiles(const file_route& root);
+void createAndOrganizeFiles(const file_route& root);
+void removeEmptyAssetFolders(const file_route& sources);
+json readSourceManifest(const file_route& manifestPath);
+std::vector<file_route> collectSourceFiles(const file_route& projectDataFolder);
+bool relocateSourceFiles(const file_route& sourceAssetFolders, const std::vector<file_route>& filesToIndex);
+bool registerSourceAssets(const file_route& sourceAssetFolders, const std::vector<file_route>& filesToIndex,
+                          const file_route& manifestPath, json& manifest);
+json readJsonFile(const file_route& path);
+void writeJsonFile(const file_route& path, const json& data);
+void copyDirectoryContents(const file_route& source, const file_route& destination);
+json mergeProjectManifest(const json& predefinedManifest, const json& currentProjectManifest);
+json createProjectOnlyManifest(const json& completeManifest, const json& predefinedManifest);
+void writeRuntimeAssetManifest(const json& completeManifest, const file_route& binaryAssetsFolder);
+void writeBinaryManifest(const file_route& binaryAssetsFolder, const AssetIndex& index);
+void binarizeModels(const json& manifestData, const BinarizationPaths& paths, AssetIndex& index);
+void binarizeShaders(const json& manifestData, const BinarizationPaths& paths, AssetIndex& index);
+void binarizeMaterials(const json& manifestData, const BinarizationPaths& paths, AssetIndex& index);
+void binarizeTextures(const json& manifestData, const BinarizationPaths& paths, AssetIndex& index);
+void binarizeAudioAssets(const json& manifestData, const BinarizationPaths& paths, AssetIndex& index);
+void binarizeTexture(const json& asset, const BinarizationPaths& paths,
+                     const file_route& binaryTextureFolder,
+                     std::unordered_map<std::string, uint32_t>& names,
+                     std::unordered_map<uint32_t, TextureAsset>& textures);
+void writeModel(const file_route& destination, const lynx::graphics::MeshData& mesh);
+void ensureTextureMetadata(const file_route& metaPath, const std::string& sourceName);
+bool textureNeedsBinarization(const file_route& source, const file_route& metadata, const file_route& output);
+TextureSettings readTextureSettings(const file_route& metaPath, int width, int height);
+void writeTexture(const file_route& savePath, const uint8_t* pixels, int width, int height,
+                  const TextureSettings& settings);
+void binarizeAudio(const file_route& source, const file_route& destination);
+std::string generateFriendlyName(const std::string& filename);
+lynx::graphics::MeshData loadModelData(std::filesystem::path modelPath);
+std::string assetExtension(const file_route& path);
+file_route requirePathArgument(int& index, int argc, char* argv[], const std::string& argument);
+CompileTargetOptions parseCompileTarget(const std::string& target);
+void validateDirectory(const file_route& path, const std::string& argument);
+void validateRegularFile(const file_route& path, const std::string& argument);
+void initializeManifest(json& manifest);
+std::string makeAssetKey(const std::string& group, const json& asset);
+std::unordered_set<std::string> collectAssetKeys(const json& manifest);
+file_route runtimePathForAsset(const std::string& group, const file_route& sourcePath);
+template<typename AssetMap>
+void writeAssetMap(std::ofstream& output, const AssetMap& assets);
+void writeAudioHeader(std::ostream& output, const lynx::binary::headers::LynxAudioHeader& header);
+
 template<typename T>
 void processScalarProperties(const nlohmann::json& jsonData, const std::string& key, std::unordered_map<std::string, lynx::graphics::MaterialProperty>& properties);
 
@@ -246,343 +333,142 @@ std::vector<uint8_t> CompressToBC7(const uint8_t* pixels, int width, int height)
 std::vector<uint8_t> CompressToASTC(const uint8_t* pixels, int width, int height);
 void ApplyEdgeBleeding(uint8_t* pixels, int width, int height);
 
-int main(int argc, char* argv[]){
+} // namespace
+
+int main(int argc, char* argv[]) {
+    return runBinarizer(argc, argv);
+}
+
+namespace {
+
+int runBinarizer(int argc, char* argv[]) {
     try {
-        const AssetBuildOptions options = parseBuildOptions(argc, argv);
-
-        jobSystem.Initializate();
-        lynx::time::Time::Init();
-        bc7enc_compress_block_init();
-
-        if(options.mode == AssetBuildMode::Engine) {
-            buildEngineAssets(options);
-        } else {
-            buildProjectAssets(options);
-        }
-
+        const auto options = parseBuildOptions(argc, argv);
+        initializeBinarizer();
+        buildAssets(options);
         jobSystem.StopJobSystem();
         return 0;
     }catch(const std::exception& exception) {
         jobSystem.StopJobSystem();
-
         std::cerr << "[LYNX_FILE_BINARIZATION] " << exception.what() << '\n';
         return 1;
     }
 }
 
-namespace {
-    constexpr const char* ASSETS_MANIFEST_NAME = "assets.meta_lynxmanifest";
-    constexpr const char* BINARY_MANIFEST_NAME = "assets.lynxmanifest";
+void initializeBinarizer() {
+    jobSystem.Initializate();
+    lynx::time::Time::Init();
+    bc7enc_compress_block_init();
+}
 
-    const std::array<std::string, 5> MANIFEST_GROUPS = {
-        LYNX_ASSET_MANIFEST_MODEL,
-        LYNX_ASSET_MANIFEST_TEXTURES,
-        LYNX_ASSET_MANIFEST_AUDIO,
-        LYNX_ASSET_MANIFEST_MATERIALS,
-        LYNX_ASSET_MANIFEST_SHADERS
-    };
+void buildAssets(const AssetBuildOptions& options) {
+    if(options.mode == AssetBuildMode::Engine) {
+        buildEngineAssets(options);
+    }else {
+        buildProjectAssets(options);
+    }
+}
 
-    file_route requirePathArgument(int& index, int argc, char* argv[], const std::string& argument) {
-        if(index + 1 >= argc) {
-            throw std::runtime_error(argument + "requiere una ruta");
-        }
+void buildEngineAssets(const AssetBuildOptions& options) {
+    const file_route workRoot = options.output.parent_path() / (".LYNX_engine_assets_work_" + options.output.filename().string());
+    std::filesystem::remove_all(workRoot);
 
-        ++index;
-        return file_route(argv[index]);
+    const file_route workAssets = workRoot / "project_data" / "assets";
+    const file_route workManifest = workRoot / "project_data" / "manifests" / ASSETS_MANIFEST_NAME;
+
+    copyDirectoryContents(options.sourceAssets, workAssets);
+    writeJsonFile(workManifest, readJsonFile(options.sourceManifest));
+
+    binarizeFiles(workRoot);
+
+    std::filesystem::remove_all(options.output);
+    copyDirectoryContents(workRoot / ".lynx_bin_data", options.output);
+
+    std::filesystem::remove(options.output / "manifests" / BINARY_MANIFEST_NAME); //Los binarios del motor no incluyen manifiesto, solo el de proyecto debe generarlo
+    std::error_code error;
+    std::filesystem::remove(options.output / "manifests", error);
+
+    std::filesystem::remove_all(workRoot);
+}
+
+void buildProjectAssets(const AssetBuildOptions& options) {
+    const file_route workRoot = options.output.parent_path() / (".LYNX_project_assets_work_" + options.output.filename().string());
+    std::filesystem::remove_all(workRoot);
+
+    const file_route workAssets = workRoot / "project_data" / "assets";
+    const file_route workManifest = workRoot / "project_data" / "manifests" / ASSETS_MANIFEST_NAME;
+
+    copyDirectoryContents(options.sourceAssets, workAssets);
+
+    json predefined = readJsonFile(options.predefinedManifest);
+    initializeManifest(predefined);
+
+    json currentProjectManifest = predefined;
+
+    if(std::filesystem::is_regular_file(options.sourceManifest)) {
+        currentProjectManifest = readJsonFile(options.sourceManifest);
     }
 
-    CompileTargetOptions parseCompileTarget(const std::string& target) {
-        if(target == "macOS")
-            return CompileTargetOptions::macOS;
-        if(target == "iOS")
-            return CompileTargetOptions::iOS;
-        if(target == "iOS-simulator")
-            return CompileTargetOptions::iOS_simulator;
-        if(target == "tvOS")
-            return  CompileTargetOptions::tvOS;
-        if(target == "tvOS-simulator")
-            return CompileTargetOptions::tvOS_simulator;
-        if(target == "windows")
-            return CompileTargetOptions::Windows;
-        if(target == "linux")
-            return CompileTargetOptions::Linux;
-        if(target == "android")
-            return CompileTargetOptions::Android;
+    json completeManifest = mergeProjectManifest(predefined, currentProjectManifest);
 
-        throw std::runtime_error("Target de compilación desconocido: "+ target);
+    writeJsonFile(workManifest, completeManifest);
+    createAndOrganizeFiles(workRoot);
+
+    completeManifest = readJsonFile(workManifest);
+
+    const json projectOnlyManifest = createProjectOnlyManifest(completeManifest, predefined);
+    writeJsonFile(workManifest, projectOnlyManifest);
+
+    binarizeFiles(workRoot);
+
+    std::filesystem::remove_all(options.output);
+    std::filesystem::create_directories(options.output);
+
+    copyDirectoryContents(options.predefinedAssets, options.output);
+    copyDirectoryContents(workRoot / ".lynx_bin_data", options.output);
+
+    writeRuntimeAssetManifest(completeManifest, options.output);
+    writeJsonFile(options.sourceManifest, projectOnlyManifest);
+
+    std::filesystem::remove_all(workRoot);
+}
+
+void binarizeFiles(const file_route& root) {
+    const BinarizationPaths paths{root, root / "project_data" / "assets", root / ".lynx_bin_data"};
+    removeEmptyAssetFolders(paths.sources);
+    const auto manifest = readJsonFile(paths.sources.parent_path() / "manifests" / ASSETS_MANIFEST_NAME);
+
+    LYNX_WARNING_P(DEBUG_PREFIX, "Start of binarization: %.4f", lynx::time::Time::getTotalTime());
+    std::filesystem::create_directories(paths.binaries);
+
+    AssetIndex index;
+    binarizeModels(manifest, paths, index);
+    binarizeShaders(manifest, paths, index);
+    binarizeMaterials(manifest, paths, index);
+    binarizeTextures(manifest, paths, index);
+    binarizeAudioAssets(manifest, paths, index);
+    writeBinaryManifest(paths.binaries, index);
+
+    LYNX_WARNING_P(DEBUG_PREFIX, "End of binarization: %.4f", lynx::time::Time::getTotalTime());
+}
+
+void createAndOrganizeFiles(const file_route& root) {
+    const auto projectData = root / "project_data";
+    const auto sources = projectData / "assets";
+    const auto manifestPath = projectData / "manifests" / ASSETS_MANIFEST_NAME;
+
+    for(;;) {
+        removeEmptyAssetFolders(sources);
+        auto manifest = readSourceManifest(manifestPath);
+        LYNX_WARNING_P(DEBUG_PREFIX, "Indexando nuevos objetos en modo Debug");
+        const auto files = collectSourceFiles(projectData);
+
+        if(relocateSourceFiles(sources, files)) continue;
+        if(registerSourceAssets(sources, files, manifestPath, manifest)) continue;
+        break;
     }
 
-    void validateDirectory(const file_route& path, const std::string& argument) {
-        if(path.empty()) {
-            throw std::runtime_error("Falta el argumento " + argument);
-        }
-
-        if(!std::filesystem::is_directory(path)) {
-            throw std::runtime_error("La ruta recibida por " + argument + " no es un directorio válido: " + path.string());
-        }
-    }
-
-    void validateRegularFile(const file_route& path, const std::string& argument){
-        if(path.empty()) {
-            throw std::runtime_error("Falta el argumento " + argument);
-        }
-
-        if(!std::filesystem::is_regular_file(path)) {
-            throw std::runtime_error("La ruta recibida por " + argument + " no es una archivo válido: " + path.string());
-        }
-    }
-
-    void initializaManifest(json& manifest) {
-        for(const std::string& group : MANIFEST_GROUPS) {
-            if(!manifest.contains(group) || !manifest[group].is_array()){
-                manifest[group] = json::array();
-            }
-        }
-
-        if(!manifest.contains(LYNX_ASSET_MANIFEST_TOTAL_OF_ELEMENTS)) {
-            manifest[LYNX_ASSET_MANIFEST_TOTAL_OF_ELEMENTS] = 0;
-        }
-    }
-
-    std::string makeAssetKey(const std::string& group, const json& asset) {
-        return group + ":" + asset.value(LYNX_ASSET_MANIFEST_ASSET_PATH, std::string{});
-    }
-
-    std::unordered_set<std::string> collectAssetKeys(const json& manifest) {
-        std::unordered_set<std::string> result;
-        for(const std::string& group : MANIFEST_GROUPS) {
-            if(!manifest.contains(group)) continue;
-
-            for(const json& asset : manifest[group]) {
-                result.insert(makeAssetKey(group, asset));
-            }
-        }
-
-        return result;
-    }
-    
-    file_route removeCategoryPrefix(const file_route& sourcePath, const std::string& category) {
-        const file_route prefix(category);
-        const file_route relative = sourcePath.lexically_relative(prefix);
-
-        if(relative.empty()) return sourcePath.filename();
-
-        const std::string relativeString = relative.generic_string();
-        if(relativeString.starts_with("..")) return sourcePath;
-
-        return relative;
-    }
-
-    file_route runtimePathForAsset(const std::string& group, const file_route& sourcePath) {
-        file_route result = removeCategoryPrefix(sourcePath, group);
-
-        if(group == LYNX_ASSET_MANIFEST_MODEL) {
-            result.replace_extension(".lynxmesh");
-        }else if(group == LYNX_ASSET_MANIFEST_TEXTURES) {
-            result.replace_extension(".lynxtex");
-        }else if(group == LYNX_ASSET_MANIFEST_AUDIO) {
-            result.replace_extension(".lynxaudio");
-        }else if(group == LYNX_ASSET_MANIFEST_SHADERS) {
-            result.replace_extension(".lynxshader");
-        }else if(group == LYNX_ASSET_MANIFEST_MATERIALS) {
-            result.replace_extension(".lynxmat");
-        }
-
-        return result;
-    }
-
-    template<typename AssetMap>
-    void writeAssetMap(std::ofstream& output, const AssetMap& assets) {
-        for(const auto& [id, asset]: assets) {
-            const std::string path = asset.assetPath.generic_string();
-            const uint32_t pathSize = static_cast<uint32_t>(path.size());
-            output.write(reinterpret_cast<const char*>(&id), sizeof(id));
-            output.write(reinterpret_cast<const char*>(&pathSize), sizeof(pathSize));
-            output.write(path.data(), pathSize);
-        }
-    }
-
-    std::string assetExtension(const file_route& path) {
-        const auto extension = path.extension().string();
-        auto lower = extension;
-        std::transform(lower.begin(), lower.end(), lower.begin(),
-            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        const auto it = extensionToAssetType.find(lower);
-        return it != extensionToAssetType.end() && it->second == "assets/audio"
-            ? lower : extension;
-    }
-
-    void writeAudioManifestSection(std::ofstream& output,
-                                   const std::unordered_map<uint32_t, lynx::resources::AudioAsset>& audio) {
-        if(audio.empty()) return;
-        const auto count = static_cast<uint32_t>(audio.size());
-        output.write(reinterpret_cast<const char*>(&count), sizeof(count));
-        writeAssetMap(output, audio);
-    }
-
-    template<typename UInt>
-    void writeLittleEndian(std::ostream& output, UInt value) {
-        std::array<unsigned char, sizeof(UInt)> bytes{};
-        for(auto& byte : bytes) {
-            byte = static_cast<unsigned char>(value & 0xff);
-            value >>= 8;
-        }
-        output.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-    }
-
-    struct AudioImportResources {
-        AVFormatContext* input = nullptr;
-        AVCodecContext* decoder = nullptr;
-        AVPacket* packet = nullptr;
-        AVFrame* frame = nullptr;
-        SwrContext* converter = nullptr;
-
-        ~AudioImportResources() {
-            swr_free(&converter);
-            av_frame_free(&frame);
-            av_packet_free(&packet);
-            avcodec_free_context(&decoder);
-            avformat_close_input(&input);
-        }
-    };
-
-    void binarizeAudio(const file_route& source, const file_route& destination) {
-        constexpr uint32_t sampleRate = 48000;
-        constexpr uint64_t headerSize = 48;
-        const auto sourceName = source.string();
-        const auto check = [&](int result, const char* operation) {
-            if(result >= 0) return;
-            char error[AV_ERROR_MAX_STRING_SIZE]{};
-            av_strerror(result, error, sizeof(error));
-            throw std::runtime_error(sourceName + ": " + operation + ": " + error);
-        };
-
-        AudioImportResources resources;
-        AVDictionary* options = nullptr;
-        av_dict_set(&options, "protocol_whitelist", "file", 0);
-        av_dict_set(&options, "format_whitelist", "mp3,wav,aiff,flac", 0);
-        const int openResult = avformat_open_input(&resources.input, sourceName.c_str(), nullptr, &options);
-        av_dict_free(&options);
-        check(openResult, "abrir audio");
-        check(avformat_find_stream_info(resources.input, nullptr), "leer pistas");
-
-        const AVCodec* codec = nullptr;
-        const int streamIndex = av_find_best_stream(resources.input, AVMEDIA_TYPE_AUDIO,
-                                                   -1, -1, &codec, 0);
-        check(streamIndex, "seleccionar pista de audio");
-        resources.decoder = avcodec_alloc_context3(codec);
-        resources.packet = av_packet_alloc();
-        resources.frame = av_frame_alloc();
-        if(!resources.decoder || !resources.packet || !resources.frame) {
-            throw std::bad_alloc();
-        }
-
-        AVCodecContext* decoder = resources.decoder;
-        check(avcodec_parameters_to_context(decoder, resources.input->streams[streamIndex]->codecpar),
-              "leer parámetros del códec");
-        decoder->err_recognition = AV_EF_EXPLODE;
-        check(avcodec_open2(decoder, codec, nullptr), "abrir decodificador");
-
-        const int channels = decoder->ch_layout.nb_channels;
-        const int inputRate = decoder->sample_rate;
-        const AVSampleFormat inputFormat = decoder->sample_fmt;
-        if((channels != 1 && channels != 2) || inputRate <= 0) {
-            throw std::runtime_error(sourceName + ": se requiere audio mono o estéreo con frecuencia válida");
-        }
-
-        AVChannelLayout layout{};
-        av_channel_layout_default(&layout, channels);
-        AVChannelLayout* inputLayout = decoder->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC
-            ? &layout : &decoder->ch_layout;
-        check(swr_alloc_set_opts2(&resources.converter, &layout, AV_SAMPLE_FMT_S16, sampleRate,
-                                  inputLayout, inputFormat, inputRate, 0, nullptr),
-              "configurar conversión a PCM");
-        check(swr_init(resources.converter), "iniciar conversión a PCM");
-
-        std::filesystem::create_directories(destination.parent_path());
-        std::ofstream output;
-        output.exceptions(std::ios::failbit | std::ios::badbit);
-        output.open(destination, std::ios::binary | std::ios::trunc);
-        output.write("LYNXAUD\0", 8);
-        writeLittleEndian(output, uint32_t{1}); // Versión.
-        writeLittleEndian(output, uint32_t{1}); // PCM16LE intercalado.
-        writeLittleEndian(output, sampleRate);
-        writeLittleEndian(output, static_cast<uint32_t>(channels));
-        writeLittleEndian(output, uint64_t{0}); // Frames, se completa al final.
-        writeLittleEndian(output, headerSize);
-        writeLittleEndian(output, uint64_t{0}); // Tamaño del payload.
-
-        uint64_t frameCount = 0;
-        std::vector<int16_t> samples;
-        std::vector<char> bytes;
-        const auto convert = [&](const uint8_t** input, int inputFrames) {
-            const int capacity = swr_get_out_samples(resources.converter, inputFrames);
-            check(capacity, "calcular capacidad del remuestreo");
-            samples.resize(static_cast<size_t>(std::max(capacity, 1)) * channels);
-            uint8_t* planes[] = {reinterpret_cast<uint8_t*>(samples.data())};
-            const int frames = swr_convert(resources.converter, planes, std::max(capacity, 1),
-                                           input, inputFrames);
-            check(frames, "remuestrear audio");
-            const size_t sampleCount = static_cast<size_t>(frames) * channels;
-            bytes.resize(sampleCount * 2);
-            for(size_t i = 0; i < sampleCount; ++i) {
-                const auto value = static_cast<uint16_t>(samples[i]);
-                bytes[2 * i] = static_cast<char>(value & 0xff);
-                bytes[2 * i + 1] = static_cast<char>(value >> 8);
-            }
-            if(!bytes.empty()) output.write(bytes.data(), bytes.size());
-            frameCount += frames;
-            return frames;
-        };
-
-        const auto receiveFrames = [&] {
-            for(;;) {
-                const int result = avcodec_receive_frame(decoder, resources.frame);
-                if(result == AVERROR(EAGAIN) || result == AVERROR_EOF) return;
-                check(result, "decodificar audio");
-
-                const AVFrame* frame = resources.frame;
-                if(frame->ch_layout.nb_channels != channels || frame->sample_rate != inputRate ||
-                   frame->format != inputFormat) {
-                    throw std::runtime_error(sourceName + ": el formato de audio cambió dentro de la pista");
-                }
-
-                const uint8_t* planes[2] = {frame->extended_data[0], nullptr};
-                if(channels == 2 && av_sample_fmt_is_planar(inputFormat)) {
-                    planes[1] = frame->extended_data[1];
-                }
-                convert(planes, frame->nb_samples);
-                av_frame_unref(resources.frame);
-            }
-        };
-
-        int readResult;
-        while((readResult = av_read_frame(resources.input, resources.packet)) >= 0) {
-            if(resources.packet->stream_index == streamIndex) {
-                if(resources.packet->flags & AV_PKT_FLAG_CORRUPT) {
-                    throw std::runtime_error(sourceName + ": paquete de audio dañado");
-                }
-                check(avcodec_send_packet(decoder, resources.packet), "enviar paquete al decodificador");
-                receiveFrames();
-            }
-            av_packet_unref(resources.packet);
-        }
-        if(readResult != AVERROR_EOF) check(readResult, "leer paquetes de audio");
-        if(resources.input->pb) check(resources.input->pb->error, "leer archivo de audio");
-        check(avcodec_send_packet(decoder, nullptr), "finalizar decodificador");
-        receiveFrames();
-        while(convert(nullptr, 0) > 0) {}
-
-        if(frameCount == 0) {
-            throw std::runtime_error(sourceName + ": la pista no contiene muestras");
-        }
-
-        output.seekp(24);
-        writeLittleEndian(output, frameCount);
-        output.seekp(40);
-        writeLittleEndian(output, frameCount * channels * 2);
-        output.close();
-    }
+    LYNX_WARNING_P(DEBUG_PREFIX, "Indexación de nuevos elementos completada. Generando binarios.");
 }
 
 AssetBuildOptions parseBuildOptions(int argc, char* argv[]) {
@@ -633,7 +519,7 @@ AssetBuildOptions parseBuildOptions(int argc, char* argv[]) {
     }
 
     validateDirectory(options.sourceAssets, "--source-assets");
-    //validateRegularFile(options.sourceManifest, "--source-manifest");
+
     if(options.sourceManifest.empty())
     {
         throw std::runtime_error(
@@ -723,6 +609,10 @@ void writeJsonFile(const file_route& path, const json& data) {
     }
 
     output << data.dump(4);
+    output.close();
+    if(!output) {
+        throw std::runtime_error("No se pudo completar la escritura: " + path.string());
+    }
 }
 
 void copyDirectoryContents(const file_route& source, const file_route& destination) {
@@ -750,19 +640,24 @@ void copyDirectoryContents(const file_route& source, const file_route& destinati
 
 json mergeProjectManifest(const json& predefinedManifest, const json& currentProjectManifest) {
     json result = predefinedManifest;
-    initializaManifest(result);
+    initializeManifest(result);
 
     json current = currentProjectManifest;
-    initializaManifest(current);
+    initializeManifest(current);
 
-    std::unordered_set<std::string> existingKeys = collectAssetKeys(result);
+    std::unordered_map<std::string, uint32_t> predefinedIDs;
+    std::unordered_set<std::string> projectKeys;
     std::unordered_set<uint32_t> existingIDs;
 
-    uint32_t maximumID = result.value(LYNX_ASSET_MANIFEST_TOTAL_OF_ELEMENTS, 0u);
+    uint32_t maximumID = std::max(
+        result.value(LYNX_ASSET_MANIFEST_TOTAL_OF_ELEMENTS, 0u),
+        current.value(LYNX_ASSET_MANIFEST_TOTAL_OF_ELEMENTS, 0u)
+    );
 
     for(const std::string& group: MANIFEST_GROUPS) {
         for(const json& asset: result[group]) {
             const uint32_t id = asset.value(LYNX_ASSET_MANIFEST_ASSET_ID, 0u);
+            predefinedIDs.emplace(makeAssetKey(group, asset), id);
             existingIDs.insert(id);
             maximumID = std::max(maximumID, id);
         }
@@ -772,18 +667,23 @@ json mergeProjectManifest(const json& predefinedManifest, const json& currentPro
         for(json asset : current[group]) {
             const std::string key = makeAssetKey(group, asset);
 
-            if(existingKeys.contains(key)) continue;
-
-            uint32_t id = asset.value(LYNX_ASSET_MANIFEST_ASSET_ID, 0u);
-            if(id == 0 || existingIDs.contains(id)) {
-                id = maximumID++;
-                asset[LYNX_ASSET_MANIFEST_ASSET_ID] = id;
-            }else {
-                maximumID = std::max(maximumID, id);
+            const uint32_t id = asset.value(LYNX_ASSET_MANIFEST_ASSET_ID, 0u);
+            const auto predefined = predefinedIDs.find(key);
+            if(predefined != predefinedIDs.end()) {
+                if(id != predefined->second) {
+                    throw std::runtime_error("El asset del proyecto coincide con un predefinido con otro ID: " + key);
+                }
+                continue;
+            }
+            if(!projectKeys.insert(key).second) {
+                throw std::runtime_error("Asset duplicado en el manifiesto del proyecto: " + key);
+            }
+            if(id == 0 || !existingIDs.insert(id).second) {
+                throw std::runtime_error("ID inválido o duplicado en el manifiesto del proyecto: " +
+                                         std::to_string(id) + " (" + key + ")");
             }
 
-            existingIDs.insert(id);
-            existingKeys.insert(key);
+            maximumID = std::max(maximumID, id);
             result[group].push_back(std::move(asset));
         }
     }
@@ -795,7 +695,7 @@ json mergeProjectManifest(const json& predefinedManifest, const json& currentPro
 
 json createProjectOnlyManifest(const json& completeManifest, const json& predefinedManifest) {
     json result = completeManifest;
-    initializaManifest(result);
+    initializeManifest(result);
 
     const std::unordered_set<std::string> predefinedKeys = collectAssetKeys(predefinedManifest);
 
@@ -818,14 +718,7 @@ json createProjectOnlyManifest(const json& completeManifest, const json& predefi
 }
 
 void writeRuntimeAssetManifest(const json& completeManifest, const file_route& binaryAssetsFolder) {
-    using namespace lynx::resources;
-
-    std::unordered_map<std::string, uint32_t> friendlyNameToID;
-    std::unordered_map<uint32_t, ModelAsset> models;
-    std::unordered_map<uint32_t, TextureAsset> textures;
-    std::unordered_map<uint32_t, AudioAsset> audio;
-    std::unordered_map<uint32_t, ShaderAsset> shaders;
-    std::unordered_map<uint32_t, MaterialAsset> materials;
+    AssetIndex index;
     std::unordered_set<std::string> audioPaths;
 
     const auto registerGroup = [&](const std::string& group) {
@@ -842,30 +735,30 @@ void writeRuntimeAssetManifest(const json& completeManifest, const file_route& b
                 throw std::runtime_error("El manifiesto declara un asset cuyo binario no existe: " + physicalPath.string());
             }
 
-            if(group == LYNX_ASSET_MANIFEST_AUDIO && friendlyNameToID.contains(name)) {
+            if(group == LYNX_ASSET_MANIFEST_AUDIO && index.names.contains(name)) {
                 throw std::runtime_error("Nombre de audio duplicado en el manifiesto: " + name);
             }
-            friendlyNameToID[name] = id;
+            index.names[name] = id;
 
             if(group == LYNX_ASSET_MANIFEST_MODEL) {
-                models.emplace(id, ModelAsset(id, runtimePath));
+                index.models.emplace(id, ModelAsset(id, runtimePath));
             }else if(group == LYNX_ASSET_MANIFEST_TEXTURES) {
-                textures.emplace(id, TextureAsset(id, runtimePath));
+                index.textures.emplace(id, TextureAsset(id, runtimePath));
             }else if(group == LYNX_ASSET_MANIFEST_AUDIO) {
-                if(models.contains(id) || textures.contains(id) || shaders.contains(id) ||
-                   materials.contains(id)) {
+                if(index.models.contains(id) || index.textures.contains(id) || index.shaders.contains(id) ||
+                   index.materials.contains(id)) {
                     throw std::runtime_error("El ID de audio ya pertenece a otro asset: " + std::to_string(id));
                 }
                 if(!audioPaths.insert(runtimePath.generic_string()).second) {
                     throw std::runtime_error("Dos assets de audio comparten binario: " + physicalPath.string());
                 }
-                if(!audio.emplace(id, AudioAsset(id, runtimePath)).second) {
+                if(!index.audio.emplace(id, AudioAsset(id, runtimePath)).second) {
                     throw std::runtime_error("ID de audio duplicado en el manifiesto: " + std::to_string(id));
                 }
             }else if(group == LYNX_ASSET_MANIFEST_SHADERS) {
-                shaders.emplace(id, ShaderAsset(id, runtimePath));
+                index.shaders.emplace(id, ShaderAsset(id, runtimePath));
             }else if(group == LYNX_ASSET_MANIFEST_MATERIALS) {
-                materials.emplace(id, MaterialAsset(id, runtimePath));
+                index.materials.emplace(id, MaterialAsset(id, runtimePath));
             }
         }
     };
@@ -876,6 +769,10 @@ void writeRuntimeAssetManifest(const json& completeManifest, const file_route& b
     registerGroup(LYNX_ASSET_MANIFEST_SHADERS);
     registerGroup(LYNX_ASSET_MANIFEST_AUDIO);
 
+    writeBinaryManifest(binaryAssetsFolder, index);
+}
+
+void writeBinaryManifest(const file_route& binaryAssetsFolder, const AssetIndex& index) {
     const file_route manifestPath = binaryAssetsFolder / "manifests" / BINARY_MANIFEST_NAME;
     std::filesystem::create_directories(manifestPath.parent_path());
 
@@ -883,137 +780,57 @@ void writeRuntimeAssetManifest(const json& completeManifest, const file_route& b
 
     strncpy(
         header.magicNumber,
-        "TSEFINAM_NELI",
+        "TSEFINAM_XNYL",
         sizeof(header.magicNumber) - 1
     );
 
-    header.version = audio.empty() ? 1 : 2;
-    header.totalOfNamesToID = friendlyNameToID.size();
-    header.totalOfModels = models.size();
-    header.totalOfTextures = textures.size();
-    header.totalOfShaders = shaders.size();
-    header.totalOfMaterials = materials.size();
+    header.version = 1;
+    header.totalOfNamesToID = index.names.size();
+    header.totalOfModels = index.models.size();
+    header.totalOfTextures = index.textures.size();
+    header.totalOfShaders = index.shaders.size();
+    header.totalOfMaterials = index.materials.size();
+    header.totalOfAudios = index.audio.size();
 
     std::ofstream output(manifestPath, std::ios::binary | std::ios::trunc);
     if(!output.is_open()) {
         throw std::runtime_error("No se pudo crear el manifiesto runtime: " + manifestPath.string());
     }
 
-    output.write(reinterpret_cast<const char*>(&header), sizeof(lynx::binary::headers::LynxManifestHeader));
+    output.write(reinterpret_cast<const char*>(&header), sizeof(header));
 
-    for(const auto& [name, id]: friendlyNameToID) {
+    for(const auto& [name, id]: index.names) {
         const uint32_t nameSize = static_cast<uint32_t>(name.size());
         output.write(reinterpret_cast<const char*>(&id), sizeof(id));
         output.write(reinterpret_cast<const char*>(&nameSize), sizeof(nameSize));
         output.write(name.data(), nameSize);
     }
 
-    writeAssetMap(output, models);
-    writeAssetMap(output, textures);
-    writeAssetMap(output, shaders);
-    writeAssetMap(output, materials);
-    writeAudioManifestSection(output, audio);
+    writeAssetMap(output, index.models);
+    writeAssetMap(output, index.textures);
+    writeAssetMap(output, index.shaders);
+    writeAssetMap(output, index.materials);
+    writeAssetMap(output, index.audio);
     output.close();
     if(!output) {
         throw std::runtime_error("No se pudo guardar el manifiesto runtime: " + manifestPath.string());
     }
 }
 
-void buildEngineAssets(const AssetBuildOptions& options) {
-    const file_route workRoot = options.output.parent_path() / (".LYNX_engine_assets_work_" + options.output.filename().string());
-    std::filesystem::remove_all(workRoot);
-
-    const file_route workAssets = workRoot / "project_data" / "assets";
-    const file_route workManifest = workRoot / "project_data" / "manifests" / ASSETS_MANIFEST_NAME;
-
-    copyDirectoryContents(options.sourceAssets, workAssets);
-    writeJsonFile(workManifest, readJsonFile(options.sourceManifest));
-
-    binarizeFiles(workRoot);
-
-    std::filesystem::remove_all(options.output);
-    copyDirectoryContents(workRoot / ".lynx_bin_data", options.output);
-    
-    std::filesystem::remove(options.output / "manifests" / BINARY_MANIFEST_NAME); //Los binarios del motor no incluyen manifiesto, solo el de proyecto debe generarlo
-    std::error_code error;
-    std::filesystem::remove(options.output / "manifests", error);
-    
-    std::filesystem::remove_all(workRoot);
-}
-
-void buildProjectAssets(const AssetBuildOptions& options) {
-    const file_route workRoot = options.output.parent_path() / (".LYNX_project_assets_work_" + options.output.filename().string());
-    std::filesystem::remove_all(workRoot);
-
-    const file_route workAssets = workRoot / "project_data" / "assets";
-    const file_route workManifet = workRoot / "project_data" / "manifests" / ASSETS_MANIFEST_NAME;
-
-    copyDirectoryContents(options.sourceAssets, workAssets);
-
-    json predefined = readJsonFile(options.predefinedManifest);
-    initializaManifest(predefined);
-
-    json currentProjectManifest = predefined;
-
-    if(std::filesystem::is_regular_file(options.sourceManifest)) {
-        currentProjectManifest = readJsonFile(options.sourceManifest);
-    }
-
-    json completeManifest = mergeProjectManifest(predefined, currentProjectManifest);
-
-    writeJsonFile(workManifet, completeManifest);
-    createAndOrganizeFiles(workRoot);
-
-    completeManifest = readJsonFile(workManifet);
-
-    writeJsonFile(options.sourceManifest, completeManifest);
-
-    const json projectOnlyManifest = createProjectOnlyManifest(completeManifest, predefined);
-    writeJsonFile(workManifet, projectOnlyManifest);
-
-    binarizeFiles(workRoot);
-
-    std::filesystem::remove_all(options.output);
-    std::filesystem::create_directories(options.output);
-
-    copyDirectoryContents(options.predefinedAssets, options.output);
-    copyDirectoryContents(workRoot / ".lynx_bin_data", options.output);
-
-    writeRuntimeAssetManifest(completeManifest, options.output);
-
-    std::filesystem::remove_all(workRoot);
-}
-
-void createAndOrganizeFiles(std::filesystem::path lynxEngineFolder)
-{
-    std::string m_manifestFilename = "assets.meta_lynxmanifest";
-
-    std::filesystem::path engineSourceFolder = lynxEngineFolder;
-    std::filesystem::path sourceAssetFolders = engineSourceFolder / "project_data" / "assets";
-    std::filesystem::path manifestFolder = engineSourceFolder / "project_data" / "manifests";
-
-    //Erase empty folder in assets (cause this is called recursively after each step, will clear the empty folder after asset reorganization)
+void removeEmptyAssetFolders(const file_route& sources) {
     try {
-        // 1. Iterate over direct children only (not recursive)
-        for (const auto& entry : std::filesystem::directory_iterator(sourceAssetFolders)) {
-
-            // 2. Check if the entry is a directory
-            if (entry.is_directory()) {
-
-                // 3. Check if the directory is empty
-                if (std::filesystem::is_empty(entry.path())) {
-                    std::cout << "Removing empty directory: " << entry.path().string() << std::endl;
-                    // 4. Remove it
-                    std::filesystem::remove(entry.path());
-                }
+        for(const auto& entry : std::filesystem::directory_iterator(sources)) {
+            if(entry.is_directory() && std::filesystem::is_empty(entry.path())) {
+                std::cout << "Removing empty directory: " << entry.path().string() << std::endl;
+                std::filesystem::remove(entry.path());
             }
         }
-    } catch (std::filesystem::filesystem_error& e) {
-        std::cerr << "Filesystem error: " << e.what() << std::endl;
+    }catch(const std::filesystem::filesystem_error& error) {
+        std::cerr << "Filesystem error: " << error.what() << std::endl;
     }
+}
 
-    auto manifestPath = manifestFolder / m_manifestFilename;
-
+json readSourceManifest(const file_route& manifestPath) {
     std::ifstream file(manifestPath);
     json data;
 
@@ -1022,7 +839,7 @@ void createAndOrganizeFiles(std::filesystem::path lynxEngineFolder)
     } else {
         LYNX_LOG_P(DEBUG_PREFIX, "No se pudo abrir el archivo del manifiesto, o no existe en la ruta: %s", manifestPath.string().c_str());
         //Creamos una nueva lista
-        auto predefinedPath = manifestFolder / "assets_defaults.meta_lynxmanifest";
+        auto predefinedPath = manifestPath.parent_path() / "assets_defaults.meta_lynxmanifest";
         std::ifstream predefined(predefinedPath);
         if(predefined.is_open())
         {
@@ -1045,38 +862,23 @@ void createAndOrganizeFiles(std::filesystem::path lynxEngineFolder)
         }
     }
 
-    LYNX_WARNING_P(DEBUG_PREFIX, "Indexando nuevos objetos en modo Debug");
+    return data;
+}
 
-    //Debug::Warning(nlohmann::to_string(manifestData));
-
-    uint32_t maxID = data.value(LYNX_ASSET_MANIFEST_TOTAL_OF_ELEMENTS, 0);
-    std::vector<std::string> existingPaths;
-    bool folderReorganized = false;
-
-    //Este vector son las extensiones que no deben de registrarse en el assets.json, ya que otras clases gestionaran su uso.
-    std::vector<std::string> extensionCantRegistrate = {
-        ".inl", ".metal", ".hlsl", ".glsl", ".spv", ".meta_lynxmanifest", ".mtl", ".msl", ".slang", ".meta_lynxtex", ".meta_lynxschema", ".meta_lynxscene", ".meta_lynxprefab"
-    };
-    std::string unsupportedFolder = "unsupported";
-
-    //Obteniendo todas las rutas declaradas anteriormente en el manifiesto.
-    for(const auto& assetType : LYNX_ASSET_MANIFEST_ASSETS_TYPES) {
-        if(data.contains(assetType)){
-            for(const auto& assetData : data[assetType]){
-                existingPaths.push_back(assetData.value(LYNX_ASSET_MANIFEST_ASSET_PATH, ""));
-            }
-        }
-    }
-
-    //creamos un nuevo vector para almacenar todos las rutas de archivos encontrados en assets
+std::vector<file_route> collectSourceFiles(const file_route& projectDataFolder) {
     std::vector<std::filesystem::path> filesToIndex;
-    for(const auto& entry: std::filesystem::recursive_directory_iterator(sourceAssetFolders.parent_path())){
-        if(entry.is_regular_file() && entry.path().filename() != m_manifestFilename && entry.path().filename() != ".DS_Store"){
+    for(const auto& entry: std::filesystem::recursive_directory_iterator(projectDataFolder)){
+        if(entry.is_regular_file() && entry.path().filename() != ASSETS_MANIFEST_NAME && entry.path().filename() != ".DS_Store"){
             filesToIndex.push_back(entry.path());
         }
     }
 
-    //Organizamos los archivos en su carpeta correcta según el formato de su extensión.
+    return filesToIndex;
+}
+
+bool relocateSourceFiles(const file_route& sourceAssetFolders, const std::vector<file_route>& filesToIndex) {
+    const std::string unsupportedFolder = "unsupported";
+    bool folderReorganized = false;
     for(const auto& currentPath : filesToIndex){
         std::string fileExtension = assetExtension(currentPath);
         std::string targetFolder = unsupportedFolder;
@@ -1092,7 +894,6 @@ void createAndOrganizeFiles(std::filesystem::path lynxEngineFolder)
             relativeToAssets = std::filesystem::relative(currentPath, sourceAssetFolders);
             firstFolder = relativeToAssets.begin()->string();
         }
-        //LYNX_LOG_P(DEBUG_PREFIX, "First folder, %s. Relative TO assets: %s. Comparacion %s", firstFolder.c_str(), relativeToAssets.c_str(), std::filesystem::relative(targetFolder, "assets").c_str());
 
         std::string filteredTargetFolder = targetFolder.starts_with("assets") ? targetFolder.substr(7) : targetFolder;
 
@@ -1129,18 +930,32 @@ void createAndOrganizeFiles(std::filesystem::path lynxEngineFolder)
         }
     }
 
-    if (folderReorganized == true)
-    {
-        createAndOrganizeFiles(lynxEngineFolder);
-        return;
+    return folderReorganized;
+}
+
+bool registerSourceAssets(const file_route& sourceAssetFolders, const std::vector<file_route>& filesToIndex,
+                          const file_route& manifestPath, json& data) {
+    uint32_t maxID = data.value(LYNX_ASSET_MANIFEST_TOTAL_OF_ELEMENTS, 0);
+    std::vector<std::string> existingPaths;
+
+    //Este vector son las extensiones que no deben de registrarse en el assets.json, ya que otras clases gestionaran su uso.
+    std::vector<std::string> extensionCantRegistrate = {
+        ".inl", ".metal", ".hlsl", ".glsl", ".spv", ".meta_lynxmanifest", ".mtl", ".msl", ".slang", ".meta_lynxtex", ".meta_lynxschema", ".meta_lynxscene", ".meta_lynxprefab"
+    };
+
+    //Obteniendo todas las rutas declaradas anteriormente en el manifiesto.
+    for(const auto& assetType : LYNX_ASSET_MANIFEST_ASSETS_TYPES) {
+        if(data.contains(assetType)){
+            for(const auto& assetData : data[assetType]){
+                existingPaths.push_back(assetData.value(LYNX_ASSET_MANIFEST_ASSET_PATH, ""));
+            }
+        }
     }
 
     bool needSaveNewManifest = false;
     for(const auto& currentPath : filesToIndex){ //Si llego hasta aquí significa que la lista anterior ta joia.
-        //LYNX_LOG_P(DEBUG_PREFIX, "Revisando nueva lista de archivos");
 
         std::filesystem::path relativeToAssets = std::filesystem::relative(currentPath, sourceAssetFolders);
-
 
         auto result = std::find(existingPaths.begin(), existingPaths.end(), relativeToAssets.generic_string());
 
@@ -1155,13 +970,10 @@ void createAndOrganizeFiles(std::filesystem::path lynxEngineFolder)
 
         std::string filteredTargetFolder = it->second.starts_with("assets") ? it->second.substr(7) : it->second;
 
-        //std::find(extensionCantRegistrate.begin(), extensionCantRegistrate.end(), it) == extensionCantRegistrate.end()
-
         //Guardar si la extensión existe y si esta en la carpeta correcta. Técnicamente no es necesario, pero no esta demás la comprobación, además de que esto solo esta en DEBUG. No añado las extensiones prohibidas al manifiesto.
         if(it != extensionToAssetType.end() && relativeToAssets.begin()->string() == filteredTargetFolder && std::find(extensionCantRegistrate.begin(), extensionCantRegistrate.end(), it->first) == extensionCantRegistrate.end()){
             needSaveNewManifest = true;
             LYNX_LOG_P(DEBUG_PREFIX, "Se necesita reescribir el manifiesto");
-
 
             uint32_t newID = ++maxID;
             std::string name = generateFriendlyName(currentPath.filename().string());
@@ -1178,7 +990,6 @@ void createAndOrganizeFiles(std::filesystem::path lynxEngineFolder)
     if(needSaveNewManifest){
         data[LYNX_ASSET_MANIFEST_TOTAL_OF_ELEMENTS] = maxID;
 
-        //auto manifestPath = sourceAssetFolders / "manifests" / "assets.lynxmanifest";
         if(!std::filesystem::exists(manifestPath.parent_path()))
             std::filesystem::create_directories(manifestPath.parent_path());
 
@@ -1190,221 +1001,602 @@ void createAndOrganizeFiles(std::filesystem::path lynxEngineFolder)
 
     }
 
-    //assert(needSaveNewManifest == false && "Se escribió un nuevo manifiesto. Vuelve a iniciar la app para que ahora si funcione de forma correcta.");
-    if (needSaveNewManifest)
-    {
-        createAndOrganizeFiles(lynxEngineFolder);
-        return;
-    }
-
-    LYNX_WARNING_P(DEBUG_PREFIX, "Indexación de nuevos elementos completada. Generando binarios.");
+    return needSaveNewManifest;
 }
 
-//New version of generation and binarization ()
-//(IA GENERATED CODE, not refactorized nor supervised creation) En este caso es un refuerzo del codigo mio, para soportar el nuevo sistema de carpetas más complejo. No debería dar problemas.
-/*void createAndOrganizeFiles(std::filesystem::path lynxEngineFolder)
-{
-    static int recursionGuard = 0;
-    recursionGuard++;
-    if (recursionGuard > 5)
+void binarizeModels(const json& manifestData, const BinarizationPaths& paths, AssetIndex& index) {
+    if(!manifestData.contains(LYNX_ASSET_MANIFEST_MODEL)) return;
+    auto& binaryDataFolder = paths.binaries;
+    auto& sourceAssetFolders = paths.sources;
+    auto& engineSourceFolder = paths.root;
+    auto& friendlyNameToID = index.names;
+    auto& idToModelAsset = index.models;
+
+    std::string targetFolder = "models";
+    std::filesystem::path binaryModelFolder = binaryDataFolder / targetFolder;
+    if(!std::filesystem::exists(binaryModelFolder)){
+        std::filesystem::create_directories(binaryModelFolder);
+    }
+
+    auto data = manifestData[LYNX_ASSET_MANIFEST_MODEL];
+
+    if(data.empty()) return;
+
+    size_t total = data.size();
+    size_t threads = jobSystem.AvailableThreads();
+    size_t chunkSize = (total + threads - 1)/ threads;
+    size_t numChunks = (total + chunkSize - 1) / chunkSize;
+
+    LYNX_LOG_P(DEBUG_PREFIX, "Datos Utiles: total %i, hilos %i, tamaño del chunk: %i, numero de chunks: %i", total, threads, chunkSize, numChunks);
+
+    lynx::job_system::JobGroup group;
+
+    std::vector<std::unordered_map<std::string, uint32_t>> localFriendlyNameToID(numChunks);
+    std::vector<std::unordered_map<uint32_t, ModelAsset>> localIDToModelAsset(numChunks);
+
+    for(size_t i = 0; i < numChunks; i++){
+        size_t start = i * chunkSize;
+        size_t end = std::min(start + chunkSize, total);
+
+        LYNX_LOG_P(DEBUG_PREFIX, "Trabajando chunk %i, que va del indice %i al %i", i, start, end);
+
+        jobSystem.SubmitJob([=, &sourceAssetFolders, &engineSourceFolder, &binaryModelFolder, &data, &localFriendlyNameToID, &localIDToModelAsset]() {
+            for(size_t j = start; j < end; j++){
+                std::string filePath = data[j][LYNX_ASSET_MANIFEST_ASSET_PATH];
+
+                auto modelPath = sourceAssetFolders / filePath;
+                lynx::graphics::MeshData toBinarize = loadModelData(modelPath);
+                auto savePath = binaryModelFolder / std::filesystem::relative(engineSourceFolder / filePath, engineSourceFolder / targetFolder);
+                savePath.replace_extension(".lynxmesh");
+                writeModel(savePath, toBinarize);
+
+                uint32_t id = data[j][LYNX_ASSET_MANIFEST_ASSET_ID];
+                std::string name = data[j][LYNX_ASSET_MANIFEST_ASSET_NAME];
+                std::string path = std::filesystem::relative(savePath, binaryModelFolder);
+
+                localFriendlyNameToID[i][name] = id;
+                localIDToModelAsset[i].emplace(id, ModelAsset(id, path));
+
+            }
+        }, &group);
+    }
+
+    group.Wait();
+
+    //Asignado las IDs
+    for(size_t i = 0; i < numChunks; i++){
+        for(auto [name, id]: localFriendlyNameToID[i]){
+            friendlyNameToID[name] = id;
+        }
+        for(auto [id, asset]: localIDToModelAsset[i]){
+            idToModelAsset.emplace(id, asset);
+        }
+    }
+}
+
+void binarizeShaders(const json& manifestData, const BinarizationPaths& paths, AssetIndex& index) {
+    if(!manifestData.contains(LYNX_ASSET_MANIFEST_SHADERS)) return;
+    auto& binaryDataFolder = paths.binaries;
+    auto& sourceAssetFolders = paths.sources;
+    auto& engineSourceFolder = paths.root;
+    auto& friendlyNameToID = index.names;
+    auto& idToShaderAsset = index.shaders;
+
+    std::string targetFolder = "shaders";
+    std::filesystem::path shaderBinaryFolder = binaryDataFolder / targetFolder;
+    if (!std::filesystem::exists(shaderBinaryFolder))
     {
-        LYNX_ERROR_P(DEBUG_PREFIX, "Posible bucle infinito detectado en createAndOrganizeFiles");
-        recursionGuard--;
+        std::filesystem::create_directories(shaderBinaryFolder);
+    }
+
+    for (const auto& shaderData: manifestData[LYNX_ASSET_MANIFEST_SHADERS])
+    {
+
+        std::string originalFilePath = shaderData[LYNX_ASSET_MANIFEST_ASSET_PATH];
+
+        auto sourcePath = sourceAssetFolders / originalFilePath;
+        auto savePath = binaryDataFolder / std::filesystem::relative(sourcePath, engineSourceFolder / "project_data/assets");
+
+        auto path = std::filesystem::relative(savePath, binaryDataFolder);
+
+        uint32_t id = shaderData[LYNX_ASSET_MANIFEST_ASSET_ID];
+        std::string name = shaderData[LYNX_ASSET_MANIFEST_ASSET_NAME];
+
+        std::ifstream shaderFile(sourcePath);
+        json shader;
+
+        if(shaderFile.is_open()){
+            try
+            {
+                shader = json::parse(shaderFile);
+            }catch (json::parse_error& e)
+            {
+                LYNX_ERROR_P(DEBUG_PREFIX, "Problemas al leer shader en ruta %s. Error: %s", sourcePath.c_str(), e.what());
+            }
+        }else{
+            LYNX_ERROR_P(DEBUG_PREFIX, "Tratando de leer shader en la ruta %s y no se encontró, o logro abrir", sourcePath.c_str());
+            //return ErrorShader; //Enviando shader predefinido de error
+        }
+
+        lynx::graphics::LynxShader generatedShader(shader[LYNX_SHADER_FILE_NAME], shader[LYNX_SHADER_DIRECTORY], shader[LYNX_SHADER_HUMAN_REDEABLE_NAME]);
+
+        //auto generatedShader = lynx::graphics::lynxShaderUtils::generatelynxShaderFromAsset(ShaderAsset(id, path));
+
+        //Header del archivo binario
+        lynx::binary::headers::LynxShaderHeader header{};
+        header.version = 1;
+        strncpy(header.magicNumber, "REDAHS_XNYL", sizeof(header.magicNumber) - 1);
+        header.fileNameSize = generatedShader.shaderFileName.size();
+        header.fileRouteSize = generatedShader.shaderRoute.string().size(); //Esta ruta es solo carpeta,  el nombre del archivo final se compone usando el filename y la extensión correspondiente a la API gráfica.
+        header.shaderNameSize = generatedShader.shaderName.size();
+
+        if(!std::filesystem::exists(savePath.parent_path()))
+        {
+            std::filesystem::create_directories(savePath.parent_path());
+        }
+
+        savePath.replace_extension(".lynxshader");
+
+        std::ofstream outFile(savePath,std::ios::binary);
+        outFile.write(reinterpret_cast<const char*>(&header),sizeof(lynx::binary::headers::LynxShaderHeader));
+        outFile.write(generatedShader.shaderFileName.c_str(), header.fileNameSize);
+        outFile.write(generatedShader.shaderRoute.c_str(), header.fileRouteSize);
+        outFile.write(generatedShader.shaderName.c_str(), header.shaderNameSize);
+
+        friendlyNameToID[name] = id;
+        idToShaderAsset.emplace(id, ShaderAsset(id, std::filesystem::relative(savePath,shaderBinaryFolder)));
+    }
+}
+
+void binarizeMaterials(const json& manifestData, const BinarizationPaths& paths, AssetIndex& index) {
+    if(!manifestData.contains(LYNX_ASSET_MANIFEST_MATERIALS)) return;
+    auto& binaryDataFolder = paths.binaries;
+    auto& sourceAssetFolders = paths.sources;
+    auto& engineSourceFolder = paths.root;
+    auto& friendlyNameToID = index.names;
+    auto& idToMaterialAsset = index.materials;
+
+    std::string targetFolder = "materials";
+    std::filesystem::path materialBinaryFolder = binaryDataFolder / targetFolder;
+    if (!std::filesystem::exists(materialBinaryFolder))
+    {
+        std::filesystem::create_directories(materialBinaryFolder);
+    }
+
+    for (const auto& materialData: manifestData[LYNX_ASSET_MANIFEST_MATERIALS])
+    {
+
+        std::string originalFilePath = materialData[LYNX_ASSET_MANIFEST_ASSET_PATH];
+
+        auto sourcePath = sourceAssetFolders / originalFilePath;
+        auto savePath = binaryDataFolder / std::filesystem::relative(sourcePath, engineSourceFolder / "project_data/assets");
+
+        auto path = std::filesystem::relative(savePath, binaryDataFolder);
+
+        uint32_t id = materialData[LYNX_ASSET_MANIFEST_ASSET_ID];
+        std::string name = materialData[LYNX_ASSET_MANIFEST_ASSET_NAME];
+
+        std::ifstream materialFile(sourcePath);
+        json materialJson;
+
+        if(materialFile.is_open()){
+            try
+            {
+                materialJson = json::parse(materialFile);
+            }catch (json::parse_error& e)
+            {
+                LYNX_ERROR_P(DEBUG_PREFIX, "Problemas al leer shader en ruta %s. Error: %s", sourcePath.c_str(), e.what());
+            }
+        }else
+        {
+            LYNX_ERROR_P(DEBUG_PREFIX, "Tratando de leer shader en la ruta %s y no se encontró, o logro abrir", sourcePath.c_str());
+        }
+
+        lynx::graphics::LynxMaterial material;
+        material.materialName = materialJson.value(LYNX_MATERIAL_NAME, "Unnamed Material");
+        material.vertexShaderID = materialJson.value(LYNX_MATERIAL_VERTEX_SHADER_ID, 0);
+        material.fragmentShaderID = materialJson.value(LYNX_MATERIAL_FRAGMENT_SHADER_ID, 0);
+
+        // Corregí el typo en las constantes para que coincidan con el archivo de cabecera
+        material.vertexFunctionName = materialJson.value(LYNX_MATERIAL_VERTEX_SHADER_FUNCTION, "");
+        material.fragmentFunctionName = materialJson.value(LYNX_MATERIAL_FRAGMENT_SHADER_FUNCTION, "");
+
+        std::string renderQueueString = materialJson.value(LYNX_MATERIAL_RENDER_QUEUE, "Opaque");
+        auto it = stringToCorrectRenderQueue.find(renderQueueString);
+        if (it != stringToCorrectRenderQueue.end()) {
+            material.renderQueue = it->second;
+        }else {
+            material.renderQueue = lynx::enumerations::LYNX_GPU_RENDER_QUEUE_TYPE::LYNX_GPU_RENDER_QUEUE_OPAQUE;
+        }
+
+        // Procesar todas las propiedades con la nueva lógica
+        auto propData = materialJson.value(LYNX_MATERIAL_PROPERTIES_GROUP, json::array());
+        processScalarProperties<float>(propData, LYNX_MATERIAL_FLOAT_PROPERTY, material.properties);
+        processScalarProperties<uint32_t>(propData, LYNX_MATERIAL_INTEGER_PROPERTY, material.properties);
+        processScalarProperties<uint32_t>(propData, LYNX_MATERIAL_TEXTURE_PROPERTY, material.properties); // Las texturas se guardan como ID (uint32_t)
+
+        processVectorProperties<lynx::maths::vector::vec2>(propData, LYNX_MATERIAL_FLOAT2_PROPERTY, material.properties);
+        processVectorProperties<lynx::maths::vector::vec3>(propData, LYNX_MATERIAL_FLOAT3_PROPERTY, material.properties);
+        processVectorProperties<lynx::maths::vector::vec4>(propData, LYNX_MATERIAL_FLOAT4_PROPERTY, material.properties);
+        processVectorProperties<lynx::graphics::Color>(propData, LYNX_MATERIAL_COLOR_PROPERTY, material.properties);
+
+        //Save and binarize material file
+        lynx::binary::headers::LynxMaterialHeader header{};
+        header.version = 1;
+        strncpy(header.magicNumber, "LAIRETAM_XNYL", sizeof(header.magicNumber) - 1);
+        header.materialNameSize = material.materialName.size();
+        header.vertexFunctionSize = material.vertexFunctionName.size();
+        header.fragmentFunctionSize = material.fragmentFunctionName.size();
+
+        if(!std::filesystem::exists(savePath.parent_path()))
+        {
+            std::filesystem::create_directories(savePath.parent_path());
+        }
+
+        savePath.replace_extension(".lynxmat");
+
+        //Orden de escritura!!!
+        //Header -> Ints del material (incluye el RenderQueue) -> strings del material ->  Properties (TODO)
+        std::ofstream outFile(savePath,std::ios::binary);
+        outFile.write(reinterpret_cast<const char*>(&header),sizeof(lynx::binary::headers::LynxMaterialHeader));
+        outFile.write(reinterpret_cast<const char*>(&material.vertexShaderID), sizeof(uint32_t));
+        outFile.write(reinterpret_cast<const char*>(&material.fragmentShaderID), sizeof(uint32_t));
+        outFile.write(reinterpret_cast<const char *>(&material.renderQueue), sizeof(LYNX_GPU_RENDER_QUEUE_TYPE));
+        outFile.write(material.materialName.c_str(), header.materialNameSize);
+        outFile.write(material.vertexFunctionName.c_str(), header.vertexFunctionSize);
+        outFile.write(material.fragmentFunctionName.c_str(), header.fragmentFunctionSize);
+
+        friendlyNameToID[name] = id;
+        idToMaterialAsset.emplace(id, MaterialAsset(id, std::filesystem::relative(savePath, materialBinaryFolder)));
+    }
+}
+
+void binarizeTextures(const json& manifestData, const BinarizationPaths& paths, AssetIndex& index) {
+    if(!manifestData.contains(LYNX_ASSET_MANIFEST_TEXTURES)) return;
+    auto& binaryDataFolder = paths.binaries;
+    auto& friendlyNameToID = index.names;
+    auto& idToTextureAsset = index.textures;
+
+    std::string targetFolder = "textures";
+    std::filesystem::path binaryTextureFolder = binaryDataFolder / targetFolder;
+
+    if(!std::filesystem::exists(binaryTextureFolder)) {
+        std::filesystem::create_directories(binaryTextureFolder);
+    }
+
+    auto data = manifestData[LYNX_ASSET_MANIFEST_TEXTURES];
+    if(data.empty()) return;
+
+    size_t total = data.size();
+    size_t threads = jobSystem.AvailableThreads();
+    size_t chunkSize = (total + threads - 1) / threads;
+    size_t numChunks = (total + chunkSize - 1) / chunkSize;
+
+    LYNX_LOG_P(DEBUG_PREFIX, "Texturas - Total: %i, Chunks: %i", total, numChunks);
+
+    lynx::job_system::JobGroup group;
+    std::vector<std::unordered_map<std::string, uint32_t>> localFriendlyNameToID(numChunks);
+    std::vector<std::unordered_map<uint32_t, TextureAsset>> localIDToTextureAsset(numChunks);
+
+    for(size_t i = 0; i < numChunks; i++) {
+        size_t start = i * chunkSize;
+        size_t end = std::min(start + chunkSize, total);
+
+        jobSystem.SubmitJob([=, &paths, &binaryTextureFolder, &data, &localFriendlyNameToID, &localIDToTextureAsset]() {
+            for(size_t j = start; j < end; j++){
+                binarizeTexture(data[j], paths, binaryTextureFolder,
+                                 localFriendlyNameToID[i], localIDToTextureAsset[i]);
+            }
+        }, &group);
+    }
+
+    group.Wait();
+
+    //Integrar los resultados en el hilo principal
+    for(size_t i = 0; i < numChunks; i++){
+        for(auto [name, id]: localFriendlyNameToID[i]){
+            friendlyNameToID[name] = id;
+        }
+        for(auto [id, asset]: localIDToTextureAsset[i]){
+            idToTextureAsset.emplace(id, asset);
+        }
+    }
+
+    LYNX_LOG_P(DEBUG_PREFIX, "Texturas binarizadas de forma correcta");
+}
+
+void binarizeAudioAssets(const json& manifestData, const BinarizationPaths& paths, AssetIndex& index) {
+    if(!manifestData.contains(LYNX_ASSET_MANIFEST_AUDIO)) return;
+    auto& binaryDataFolder = paths.binaries;
+    auto& sourceAssetFolders = paths.sources;
+    auto& friendlyNameToID = index.names;
+    auto& idToAudioAsset = index.audio;
+
+    const auto& audio = manifestData[LYNX_ASSET_MANIFEST_AUDIO];
+    const auto binaryAudioFolder = binaryDataFolder / "audio";
+    std::unordered_set<std::string> outputPaths;
+
+    for(const auto& asset : audio) {
+        const uint32_t id = asset.at(LYNX_ASSET_MANIFEST_ASSET_ID);
+        const std::string name = asset.at(LYNX_ASSET_MANIFEST_ASSET_NAME);
+        const file_route relative = asset.at(LYNX_ASSET_MANIFEST_ASSET_PATH).get<std::string>();
+        if(!relative.has_parent_path() || relative.has_root_path() || *relative.begin() != "audio" ||
+           std::find(relative.begin(), relative.end(), file_route("..")) != relative.end()) {
+            throw std::runtime_error("Ruta de audio inválida en el manifiesto: " + relative.string());
+        }
+
+        const auto source = sourceAssetFolders / relative;
+        const auto runtimePath = runtimePathForAsset(LYNX_ASSET_MANIFEST_AUDIO, relative.lexically_normal());
+        const auto destination = binaryAudioFolder / runtimePath;
+        if(!outputPaths.insert(runtimePath.generic_string()).second ||
+           std::filesystem::exists(destination)) {
+            throw std::runtime_error("Dos fuentes de audio generan el mismo binario: " + destination.string());
+        }
+        if(!friendlyNameToID.emplace(name, id).second || idToAudioAsset.contains(id)) {
+            throw std::runtime_error("Nombre o ID de audio duplicado: " + name);
+        }
+
+        try {
+            binarizeAudio(source, destination);
+        }catch(const std::exception& exception) {
+            throw std::runtime_error("No se pudo binarizar " + source.string() + ": " + exception.what());
+        }
+        idToAudioAsset.emplace(id, AudioAsset(id, runtimePath));
+    }
+}
+
+void writeModel(const file_route& destination, const lynx::graphics::MeshData& mesh) {
+    //Header del binario
+    lynx::binary::headers::LynxMeshHeader header{};
+    strncpy(header.magicNumber, "HSEM_XNYL", sizeof(header.magicNumber) - 1);
+    header.version = 1;
+    header.vertexCount = mesh.vertexBufferData.size();
+    header.indexCount = mesh.indexBufferData.size();
+
+    if(!std::filesystem::exists(destination.parent_path())){
+        std::error_code ec; // Varios jobs pueden crear la misma carpeta.
+        std::filesystem::create_directories(destination.parent_path(), ec);
+    }
+
+    std::ofstream outFile(destination, std::ios::binary);
+    outFile.write(reinterpret_cast<const char*>(&header), sizeof(lynx::binary::headers::LynxMeshHeader));
+    outFile.write(reinterpret_cast<const char*>(mesh.vertexBufferData.data()), sizeof(lynx::render::buffers::VertexBufferData) * mesh.vertexBufferData.size());
+    outFile.write(reinterpret_cast<const char*>(mesh.indexBufferData.data()), sizeof(uint32_t) * mesh.indexBufferData.size());
+
+    outFile.close();
+}
+
+void binarizeTexture(const json& asset, const BinarizationPaths& paths,
+                     const file_route& binaryTextureFolder,
+                     std::unordered_map<std::string, uint32_t>& names,
+                     std::unordered_map<uint32_t, TextureAsset>& textures) {
+    std::string filePath = asset[LYNX_ASSET_MANIFEST_ASSET_PATH];
+    auto texturePath = paths.sources / filePath;
+
+    // Calculamos la ruta de destino ANTES de hacer nada
+    auto metaPath = texturePath;
+    metaPath.replace_extension(".meta_lynxtex");
+
+    auto savePath = binaryTextureFolder / std::filesystem::relative(texturePath, paths.root / "project_data/assets/textures");
+    savePath.replace_extension(".lynxtex");
+
+    LYNX_LOG_P(DEBUG_PREFIX, "Path de la textura es: %s", texturePath.c_str());
+    LYNX_LOG_P(DEBUG_PREFIX, "Engine sources folder es: %s", paths.root.c_str());
+
+    ensureTextureMetadata(metaPath, filePath);
+
+    if(!textureNeedsBinarization(texturePath, metaPath, savePath)) {
+        // Las texturas en caché también se registran en el manifiesto.
+        uint32_t id = asset[LYNX_ASSET_MANIFEST_ASSET_ID];
+        std::string name = asset[LYNX_ASSET_MANIFEST_ASSET_NAME];
+        std::string path = std::filesystem::relative(savePath, binaryTextureFolder).string();
+
+        names[name] = id;
+        textures.emplace(id, TextureAsset(id, path));
+
+        LYNX_LOG_P(DEBUG_PREFIX, "Saltando textura ya cacheada: %s", name.c_str());
         return;
     }
 
-    std::string m_manifestFilename = "assets.meta_lynxmanifest";
+    int width, height, channels;
+    //Dato importante, stbi_load fuerza la carga en 4 canales, algo importante para la compresión de las texturas.
+    const std::unique_ptr<uint8_t, decltype(&stbi_image_free)> pixels(
+        stbi_load(texturePath.string().c_str(), &width, &height, &channels, 4),
+        &stbi_image_free);
 
-    std::filesystem::path projectDataFolder = lynxEngineFolder / "project_data";
-    std::filesystem::path assetsFolder      = projectDataFolder / "assets";
-    std::filesystem::path manifestFolder    = projectDataFolder / "manifests";
-
-    std::filesystem::create_directories(assetsFolder);
-    std::filesystem::create_directories(manifestFolder);
-
-    auto manifestPath = manifestFolder / m_manifestFilename;
-
-    // Cargar manifiesto
-    json data;
-    std::ifstream file(manifestPath);
-    if (file.is_open())
-    {
-        file >> data;
-    }
-    else
-    {
-        LYNX_LOG_P(DEBUG_PREFIX, "Manifiesto no encontrado, creando uno nuevo.");
-        auto predefinedPath = manifestFolder / "assets_defaults.meta_lynxmanifest";
-        std::ifstream predefined(predefinedPath);
-        if (predefined.is_open())
-            data = json::parse(predefined);
-        else
-        {
-            data[LYNX_ASSET_MANIFEST_TOTAL_OF_ELEMENTS] = 0;
-            data[LYNX_ASSET_MANIFEST_MODEL]     = json::array();
-            data[LYNX_ASSET_MANIFEST_TEXTURES]  = json::array();
-            data[LYNX_ASSET_MANIFEST_MATERIALS] = json::array();
-            data[LYNX_ASSET_MANIFEST_AUDIO]     = json::array();
-            data[LYNX_ASSET_MANIFEST_SHADERS]   = json::array();
-        }
-    }
-
-    uint32_t maxID = data.value(LYNX_ASSET_MANIFEST_TOTAL_OF_ELEMENTS, 0);
-
-    std::vector<std::string> existingAssetPaths;
-    for (const auto& type : LYNX_ASSET_MANIFEST_ASSETS_TYPES)
-    {
-        if (data.contains(type))
-            for (const auto& asset : data[type])
-                existingAssetPaths.push_back(asset.value(LYNX_ASSET_MANIFEST_ASSET_PATH, ""));
-    }
-
-    const std::vector<std::string> extensionCantRegistrate = {
-        ".metal", ".hlsl", ".glsl", ".spv", ".mtl", ".msl", ".slang",
-        ".meta_lynxtex", ".meta_lynxshader", ".meta_lynxmat",
-        ".meta_lynxmanifest", ".meta_lynxschema", ".meta_lynxscene"
-    };
-
-    const std::vector<std::string> ignoredFiles = { ".DS_Store", "Thumbs.db", "desktop.ini" };
-
-    // Escanear archivos
-    std::vector<std::filesystem::path> filesToIndex;
-    for (const auto& entry : std::filesystem::recursive_directory_iterator(projectDataFolder))
-    {
-        if (!entry.is_regular_file()) continue;
-
-        std::string filename = entry.path().filename().string();
-        if (filename == m_manifestFilename) continue;
-        if (std::find(ignoredFiles.begin(), ignoredFiles.end(), filename) != ignoredFiles.end()) continue;
-
-        filesToIndex.push_back(entry.path());
-    }
-
-    bool folderReorganized = false;
-
-    for (const auto& currentPath : filesToIndex)
-    {
-        std::string extension = currentPath.extension().string();
-        auto it = extensionToAssetType.find(extension);
-
-        std::string targetPrefix = (it != extensionToAssetType.end()) ? it->second : "unsupported";
-
-        std::filesystem::path currentRelative = std::filesystem::relative(currentPath, projectDataFolder);
-
-        // === NUEVA LÓGICA: calcular ruta deseada correctamente ===
-        std::filesystem::path desiredRelative;
-
-        if (targetPrefix.find("assets/") == 0)
-        {
-            // Archivos que deben estar dentro de assets/
-            desiredRelative = std::filesystem::path("assets") / targetPrefix.substr(7);
-        }
-        else
-        {
-            // Otros (manifests, scenes, etc.)
-            desiredRelative = std::filesystem::path(targetPrefix);
-        }
-
-        // Preservar jerarquía de subcarpetas
-        if (currentRelative.begin() != currentRelative.end())
-        {
-            auto pathIt = currentRelative.begin();
-            ++pathIt; // saltar la primera carpeta original
-            for (; pathIt != currentRelative.end(); ++pathIt)
-                desiredRelative /= *pathIt;
-        }
-
-        // Si ya está en el lugar correcto, no mover
-        if (currentRelative == desiredRelative)
-            continue;
-
-        std::filesystem::path finalDestination = projectDataFolder / desiredRelative;
-
-        if (!std::filesystem::exists(finalDestination.parent_path()))
-            std::filesystem::create_directories(finalDestination.parent_path());
-
-        try
-        {
-            std::filesystem::rename(currentPath, finalDestination);
-            folderReorganized = true;
-            LYNX_LOG_P(DEBUG_PREFIX, "Movido: %s → %s", 
-                       currentPath.string().c_str(), 
-                       finalDestination.string().c_str());
-        }
-        catch (const std::exception& e)
-        {
-            LYNX_ERROR_P(DEBUG_PREFIX, "Error al mover %s: %s", 
-                         currentPath.string().c_str(), e.what());
-        }
-    }
-
-    if (folderReorganized)
-    {
-        LYNX_WARNING_P(DEBUG_PREFIX, "Estructura reorganizada. Re-ejecutando indexación...");
-        recursionGuard--;
-        createAndOrganizeFiles(lynxEngineFolder);
+    if(!pixels) {
+        LYNX_WARNING_P(DEBUG_PREFIX, "Fallo la carga de la textura cruda: %s", texturePath.string().c_str());
         return;
     }
 
-    // ==================== ACTUALIZAR MANIFIESTO ====================
-    bool needSaveNewManifest = false;
+    ApplyEdgeBleeding(pixels.get(), width, height);
+    const auto settings = readTextureSettings(metaPath, width, height);
+    writeTexture(savePath, pixels.get(), width, height, settings);
 
-    for (const auto& currentPath : filesToIndex)
-    {
-        std::filesystem::path relativeFromProjectData = std::filesystem::relative(currentPath, projectDataFolder);
+    //Registrar en el manifiesto
+    uint32_t id = asset[LYNX_ASSET_MANIFEST_ASSET_ID];
+    std::string name = asset[LYNX_ASSET_MANIFEST_ASSET_NAME];
 
-        if (relativeFromProjectData.empty() || *relativeFromProjectData.begin() != "assets")
-            continue;
+    LYNX_LOG_P(DEBUG_PREFIX, "Save Path de la textura: %s", savePath.c_str());
+    LYNX_LOG_P(DEBUG_PREFIX, "Binary Data Folder: %s", paths.binaries.c_str());
 
-        // Ruta que se guarda en el manifiesto (relativa a assets/)
-        std::filesystem::path manifestRelative = std::filesystem::relative(currentPath, assetsFolder);
-        std::string relStr = manifestRelative.generic_string();
+    std::string path = std::filesystem::relative(savePath, paths.binaries / "textures").string();
+    LYNX_LOG_P(DEBUG_PREFIX, "Path guardado es : %s", path.c_str());
 
-        if (std::find(existingAssetPaths.begin(), existingAssetPaths.end(), relStr) != existingAssetPaths.end())
-            continue;
+    names[name] = id;
+    textures.emplace(id, TextureAsset(id, path));
+}
 
-        std::string extension = currentPath.extension().string();
-        auto it = extensionToAssetType.find(extension);
+void ensureTextureMetadata(const file_route& metaPath, const std::string& sourceName) {
+    if(!std::filesystem::exists(metaPath)){
+        //No existe metadatos, los creamos.
+        nlohmann::json defaultMetadata = {
+            {"version", 1},
+            {"settings", {
+                {"compress", true},
+                {"sRGB", true},
+                {"filter", "linear"}
+            }},
+            {
+                "atlas", {
+                    {"enabled", false},
+                    {"sprites", nlohmann::json::array()}
+                }
+            }
+        };
 
-        if (it != extensionToAssetType.end() &&
-            std::find(extensionCantRegistrate.begin(), extensionCantRegistrate.end(), extension) == extensionCantRegistrate.end())
-        {
-            needSaveNewManifest = true;
-            uint32_t newID = ++maxID;
-            std::string name = generateFriendlyName(currentPath.filename().string());
+        std::ofstream newMetaFile(metaPath);
+        newMetaFile << defaultMetadata.dump(4);
+        newMetaFile.close();
 
-            json newAsset;
-            newAsset[LYNX_ASSET_MANIFEST_ASSET_ID]   = newID;
-            newAsset[LYNX_ASSET_MANIFEST_ASSET_NAME] = name;
-            newAsset[LYNX_ASSET_MANIFEST_ASSET_PATH] = relStr;
+        LYNX_LOG_P(DEBUG_PREFIX, "Auto-generado .meta_lynxtex por defecto para: %s", sourceName.c_str());
+    }
+}
 
-            std::string groupKey = it->second;
-            if (groupKey.find("assets/") == 0)
-                groupKey = groupKey.substr(7);
+bool textureNeedsBinarization(const file_route& source, const file_route& metadata, const file_route& output) {
+    if(!std::filesystem::exists(output)) return true;
 
-            auto groupIt = folderToManifestAssetGroup.find(groupKey);
-            if (groupIt != folderToManifestAssetGroup.end())
-                data[groupIt->second].push_back(newAsset);
+    const auto outputTime = std::filesystem::last_write_time(output);
+    return std::filesystem::last_write_time(source) > outputTime ||
+           std::filesystem::last_write_time(metadata) > outputTime;
+}
+
+TextureSettings readTextureSettings(const file_route& metaPath, int width, int height) {
+    TextureSettings settings;
+    if(std::filesystem::exists(metaPath)) {
+        std::ifstream metaFile(metaPath);
+        json metaJson;
+        metaFile >> metaJson;
+
+        if(metaJson.contains("settings") && metaJson["settings"].contains("compress")){
+            settings.compress = metaJson["settings"]["compress"];
+        }
+
+        //Calculo de las UV (0 - 1) para cada sprite en la textura
+        if(metaJson.contains("atlas") && metaJson["atlas"]["enabled"] == true){
+            for(const auto& sprite : metaJson["atlas"]["sprites"]) {
+                lynx::binary::headers::LynxAtlasSpriteInfo spriteInfo{};
+                spriteInfo.id = sprite["id"];
+
+                float x = sprite["x"];
+                float y = sprite["y"];
+                float w = sprite["w"];
+                float h = sprite["h"];
+
+                //Conversion a espacio UV
+                spriteInfo.uvRect[0] = x / static_cast<float>(width);
+                spriteInfo.uvRect[1] = y / static_cast<float>(height);
+                spriteInfo.uvRect[2] = w / static_cast<float>(width);
+                spriteInfo.uvRect[3] = h / static_cast<float>(height);
+
+                settings.sprites.push_back(spriteInfo);
+            }
         }
     }
+    return settings;
+}
 
-    if (needSaveNewManifest)
-    {
-        data[LYNX_ASSET_MANIFEST_TOTAL_OF_ELEMENTS] = maxID;
+void writeTexture(const file_route& savePath, const uint8_t* pixels, int width, int height,
+                  const TextureSettings& settings) {
+    std::vector<lynx::binary::headers::TexturePayloadInfo> toc; //1 payload por cada textura usada
+    std::vector<std::vector<uint8_t>> compressedBlobs;
 
-        std::ofstream outFile(manifestPath);
-        outFile << data.dump(2);
-        outFile.close();
+    bool needsASTC =
+    settings.compress &&
+    (
+        actualCompileOption == CompileTargetOptions::macOS ||
+        actualCompileOption == CompileTargetOptions::macOS_arm ||
+        actualCompileOption == CompileTargetOptions::iOS ||
+        actualCompileOption == CompileTargetOptions::tvOS ||
+        actualCompileOption == CompileTargetOptions::Android ||
+        actualCompileOption == CompileTargetOptions::iOS_simulator ||
+        actualCompileOption == CompileTargetOptions::tvOS_simulator
+    );
 
-        LYNX_WARNING_P(DEBUG_PREFIX, "Manifiesto actualizado con nuevos assets.");
-        recursionGuard--;
-        createAndOrganizeFiles(lynxEngineFolder);
-        return;
+    bool needsBC7 = settings.compress &&
+    (
+        actualCompileOption == CompileTargetOptions::Windows ||
+        actualCompileOption == CompileTargetOptions::Linux ||
+        actualCompileOption == CompileTargetOptions::macOS ||
+        actualCompileOption == CompileTargetOptions::macOS_x86_64 ||
+        actualCompileOption == CompileTargetOptions::iOS_simulator ||
+        actualCompileOption == CompileTargetOptions::tvOS_simulator
+    );
+
+    //Comprimir a ASTC
+    if(needsASTC){
+        auto blob = CompressToASTC(pixels, width, height);
+        compressedBlobs.push_back(blob);
+
+        lynx::binary::headers::TexturePayloadInfo info{};
+        info.format = lynx::enumerations::LYNX_GPU_TEXTURE_PIXEL_FORMAT_TYPE::LYNX_GPU_TEXTURE_PIXEL_FORMAT_ASTC_4X4_UNORM;
+        info.dataSize = blob.size();
+        toc.push_back(info);
     }
 
-    recursionGuard--;
-    LYNX_WARNING_P(DEBUG_PREFIX, "Indexación y organización de project_data completada correctamente.");
-}*/
+    //Comprimir usando BC7
+    if(needsBC7) {
+        auto blob = CompressToBC7(pixels, width, height);
+        compressedBlobs.push_back(blob);
+
+        lynx::binary::headers::TexturePayloadInfo info{};
+        info.format = lynx::enumerations::LYNX_GPU_TEXTURE_PIXEL_FORMAT_TYPE::LYNX_GPU_TEXTURE_PIXEL_FORMAT_BC7_UNORM;
+        info.dataSize = blob.size();
+        toc.push_back(info);
+    }
+
+    //Fallback por si es desconocida la plataforma
+    if(toc.empty()){
+        size_t byteSize = width * height * 4;
+        std::vector<uint8_t> blob(pixels, pixels + byteSize);
+        compressedBlobs.push_back(blob);
+
+        lynx::binary::headers::TexturePayloadInfo info{};
+        info.format = lynx::enumerations::LYNX_GPU_TEXTURE_PIXEL_FORMAT_TYPE::LYNX_GPU_TEXTURE_PIXEL_FORMAT_RGBA8_UNORM;
+        info.dataSize = blob.size();
+        toc.push_back(info);
+    }
+
+    //Calculo de los offsets
+    uint64_t baseDataSize = sizeof(lynx::binary::headers::LynxTextureHeader) +
+        (sizeof(lynx::binary::headers::TexturePayloadInfo) * toc.size()) +
+        (sizeof(lynx::binary::headers::LynxAtlasSpriteInfo) * settings.sprites.size());
+
+    uint64_t currentOffset = baseDataSize;
+
+    for(size_t k = 0; k < toc.size(); k++){
+        toc[k].offset = currentOffset;
+        currentOffset += toc[k].dataSize;
+    }
+
+    //Generar el archivo binario
+    lynx::binary::headers::LynxTextureHeader header{};
+    strncpy(header.magicNumber, "ERUTXET_XNYL", sizeof(header.magicNumber) - 1);
+    header.version = 1;
+    header.width = width;
+    header.height = height;
+    header.channels = 4;
+    header.mipLevels = 1;
+    header.payloadCount = toc.size();
+    header.atlasSpriteCount = settings.sprites.size();
+
+    if(!std::filesystem::exists(savePath.parent_path())){
+        std::error_code ec;
+        std::filesystem::create_directories(savePath.parent_path(), ec);
+    }
+
+    std::ofstream outFile(savePath, std::ios::binary);
+    //Escribiendo los datos
+    outFile.write(reinterpret_cast<const char*>(&header), sizeof(lynx::binary::headers::LynxTextureHeader));
+    outFile.write(reinterpret_cast<const char*>(toc.data()), sizeof(lynx::binary::headers::TexturePayloadInfo) * toc.size());
+    if(!settings.sprites.empty()) {
+        outFile.write(reinterpret_cast<const char*>(settings.sprites.data()), sizeof(lynx::binary::headers::LynxAtlasSpriteInfo) * settings.sprites.size());
+    }
+    for(const auto& blob: compressedBlobs){
+        outFile.write(reinterpret_cast<const char*>(blob.data()), blob.size());
+    }
+    outFile.close();
+}
 
 std::string generateFriendlyName(const std::string& filename){
 
@@ -1414,780 +1606,309 @@ std::string generateFriendlyName(const std::string& filename){
     return name + "-" + extensionToAssetType.find(extension)->second;
 }
 
-
-
-void binarizeFiles(std::filesystem::path lynxEngineFolder) {
-    using namespace lynx::resources;
-    std::string m_manifestFilename = "assets.meta_lynxmanifest";
-
-    std::filesystem::path engineSourceFolder = lynxEngineFolder;
-    std::filesystem::path sourceAssetFolders = engineSourceFolder / "project_data" / "assets";
-    //Erase empty folder in assets (cause this is called recursively after each step, will clear the empty folder after asset reorganization)
-    try {
-        // 1. Iterate over direct children only (not recursive)
-        for (const auto& entry : std::filesystem::directory_iterator(sourceAssetFolders)) {
-
-            // 2. Check if the entry is a directory
-            if (entry.is_directory()) {
-
-                // 3. Check if the directory is empty
-                if (std::filesystem::is_empty(entry.path())) {
-                    std::cout << "Removing empty directory: " << entry.path().string() << std::endl;
-                    // 4. Remove it
-                    std::filesystem::remove(entry.path());
-                }
-            }
-        }
-    } catch (std::filesystem::filesystem_error& e) {
-        std::cerr << "Filesystem error: " << e.what() << std::endl;
+file_route requirePathArgument(int& index, int argc, char* argv[], const std::string& argument) {
+    if(index + 1 >= argc) {
+        throw std::runtime_error(argument + "requiere una ruta");
     }
 
-    auto manifestPath = sourceAssetFolders.parent_path() / "manifests" / m_manifestFilename;
+    ++index;
+    return file_route(argv[index]);
+}
 
-    std::ifstream file(manifestPath);
-    json manifestData;
+CompileTargetOptions parseCompileTarget(const std::string& target) {
+    if(target == "macOS")
+        return CompileTargetOptions::macOS;
+    if(target == "iOS")
+        return CompileTargetOptions::iOS;
+    if(target == "iOS-simulator")
+        return CompileTargetOptions::iOS_simulator;
+    if(target == "tvOS")
+        return  CompileTargetOptions::tvOS;
+    if(target == "tvOS-simulator")
+        return CompileTargetOptions::tvOS_simulator;
+    if(target == "windows")
+        return CompileTargetOptions::Windows;
+    if(target == "linux")
+        return CompileTargetOptions::Linux;
+    if(target == "android")
+        return CompileTargetOptions::Android;
 
-    if(file.is_open()){
-        file >> manifestData;
-    } else {
-        LYNX_EXECUTE_ERROR_P(DEBUG_PREFIX, "No se pudo abrir el archivo del manifiesto, o no existe en la ruta: %s", manifestPath.string().c_str());
+    throw std::runtime_error("Target de compilación desconocido: "+ target);
+}
+
+void validateDirectory(const file_route& path, const std::string& argument) {
+    if(path.empty()) {
+        throw std::runtime_error("Falta el argumento " + argument);
     }
 
-    LYNX_WARNING_P(DEBUG_PREFIX, "Start of binarization: %.4f", lynx::time::Time::getTotalTime());
-    //Los archivos binarios que usará el motor van a estar en una carpeta llamada /.lynx-gen-assets
+    if(!std::filesystem::is_directory(path)) {
+        throw std::runtime_error("La ruta recibida por " + argument + " no es un directorio válido: " + path.string());
+    }
+}
 
-    //1- Leer datos del manifiesto para saber que archivos hay que hacer binario.
-    uint32_t maxID = manifestData.value(LYNX_ASSET_MANIFEST_TOTAL_OF_ELEMENTS, 0);
-    std::set<std::string> existingPaths;
-
-    //Obteniendo todas las rutas declaradas anteriormente en el manifiesto.
-    for(const auto& assetType : LYNX_ASSET_MANIFEST_ASSETS_TYPES) {
-        if(manifestData.contains(assetType)){
-            for(const auto& assetData : manifestData[assetType]){
-                existingPaths.insert(assetData.value(LYNX_ASSET_MANIFEST_ASSET_PATH, ""));
-            }
-        }
+void validateRegularFile(const file_route& path, const std::string& argument){
+    if(path.empty()) {
+        throw std::runtime_error("Falta el argumento " + argument);
     }
 
-    //std::filesystem::path engineSourceFolder(LYNX_SOURCES_FOLDER); //Carpeta del engine con los assets en crudo.
-    //std::filesystem::path sourceAssetFolders = engineSourceFolder / "assets";
-    std::filesystem::path binaryDataFolder = engineSourceFolder / ".lynx_bin_data";
-    //Creando el directotio de los binarios si no existe
-    if(!std::filesystem::exists(binaryDataFolder)){
-        std::filesystem::create_directories(binaryDataFolder);
+    if(!std::filesystem::is_regular_file(path)) {
+        throw std::runtime_error("La ruta recibida por " + argument + " no es una archivo válido: " + path.string());
     }
+}
 
-    std::unordered_map<std::string, uint32_t> friendlyNameToID;
-    std::unordered_map<uint32_t, ModelAsset> idToModelAsset;
-    std::unordered_map<uint32_t, TextureAsset> idToTextureAsset;
-    std::unordered_map<uint32_t, AudioAsset> idToAudioAsset;
-    std::unordered_map<uint32_t, ShaderAsset> idToShaderAsset;
-    std::unordered_map<uint32_t, MaterialAsset> idToMaterialAsset;
-
-    //2 - Procesar cada archivo y guardarlo.
-    //Model loading
-    if(manifestData.contains(LYNX_ASSET_MANIFEST_MODEL)){
-        std::string targetFolder = "models";
-        std::filesystem::path binaryModelFolder = binaryDataFolder / targetFolder;
-        if(!std::filesystem::exists(binaryModelFolder)){
-            std::filesystem::create_directories(binaryModelFolder);
-        }
-
-        auto data = manifestData[LYNX_ASSET_MANIFEST_MODEL];
-
-        //std::vector<std::future<void>> futures;
-        size_t total = data.size();
-        size_t threads = jobSystem.AvailableThreads();
-        size_t chunkSize = (total + threads - 1)/ threads;
-        size_t numChunks = (total + chunkSize - 1) / chunkSize;
-
-        LYNX_LOG_P(DEBUG_PREFIX, "Datos Utiles: total %i, hilos %i, tamaño del chunk: %i, numero de chunks: %i", total, threads, chunkSize, numChunks);
-
-        lynx::job_system::JobGroup group;
-
-        std::vector<std::unordered_map<std::string, uint32_t>> localFriendlyNameToID(numChunks);
-        std::vector<std::unordered_map<uint32_t, ModelAsset>> localIDToModelAsset(numChunks);
-
-        for(size_t i = 0; i < numChunks; i++){
-            size_t start = i * chunkSize;
-            size_t end = std::min(start + chunkSize, total);
-
-            LYNX_LOG_P(DEBUG_PREFIX, "Trabajando chunk %i, que va del indice %i al %i", i, start, end);
-
-
-            jobSystem.SubmitJob([=, &sourceAssetFolders, &engineSourceFolder, &binaryModelFolder, &idToModelAsset, &friendlyNameToID, &data, &localFriendlyNameToID, &localIDToModelAsset]() {
-                for(size_t j = start; j < end; j++){
-                    std::string filePath = data[j][LYNX_ASSET_MANIFEST_ASSET_PATH];
-
-                    auto modelPath = sourceAssetFolders / filePath;
-                    lynx::graphics::MeshData toBinarize = loadModelData(modelPath);
-                    auto savePath = binaryModelFolder / std::filesystem::relative(engineSourceFolder / filePath, engineSourceFolder / targetFolder);
-                    savePath.replace_extension(".lynxmesh");
-                    //Header del binario
-                    lynx::binary::headers::LynxMeshHeader header{};
-                    strncpy(header.magicNumber, "HSEM_NELI", sizeof(header.magicNumber) - 1);
-                    header.version = 1;
-                    header.vertexCount = toBinarize.vertexBufferData.size();
-                    header.indexCount = toBinarize.indexBufferData.size();
-
-                    
-                    if(!std::filesystem::exists(savePath.parent_path())){
-                        std::error_code ec; //Estp es para evitar que multiples hilos creen la misma carpeta, y de un error catastrofico
-                        std::filesystem::create_directories(savePath.parent_path(), ec);
-                    }
-
-                    std::ofstream outFile(savePath, std::ios::binary);
-                    outFile.write(reinterpret_cast<const char*>(&header), sizeof(lynx::binary::headers::LynxMeshHeader));
-                    outFile.write(reinterpret_cast<const char*>(toBinarize.vertexBufferData.data()), sizeof(lynx::render::buffers::VertexBufferData) * toBinarize.vertexBufferData.size());
-                    outFile.write(reinterpret_cast<const char*>(toBinarize.indexBufferData.data()), sizeof(uint32_t) * toBinarize.indexBufferData.size());
-
-                    outFile.close();
-
-                    //std::lock_guard<std::mutex> lock(fileWrite);
-
-                    uint32_t id = data[j][LYNX_ASSET_MANIFEST_ASSET_ID];
-                    std::string name = data[j][LYNX_ASSET_MANIFEST_ASSET_NAME];
-                    std::string path = std::filesystem::relative(savePath, binaryModelFolder);
-
-                    localFriendlyNameToID[i][name] = id;
-                    localIDToModelAsset[i].emplace(id, ModelAsset(id, path));
-                    //friendlyNameToID[name] = id;
-                    //idToModelAsset.emplace(id, ModelAsset(id, path));
-                }
-            }, &group);
-        }
-
-        group.Wait();
-
-        //Asignado las IDs
-        for(size_t i = 0; i < numChunks; i++){
-            for(auto [name, id]: localFriendlyNameToID[i]){
-                friendlyNameToID[name] = id;
-            }
-            for(auto [id, asset]: localIDToModelAsset[i]){
-                idToModelAsset.emplace(id, asset);
-            }
-        }
-
-        /*for(const json& assetData : manifestData[LYNX_ASSET_MANIFEST_MODEL]){
-            std::string filePath = assetData[LYNX_ASSET_MANIFEST_ASSET_PATH];
-            futures.push_back(
-                jobSystem.SubmitJob([=, &sourceAssetFolders, &engineSourceFolder, &binaryModelFolder, &idToModelAsset, &friendlyNameToID, &assetData]() {
-                    auto modelPath = sourceAssetFolders / filePath;
-                    lynx::graphics::MeshData toBinarize = loadModelData(modelPath);
-                    auto savePath = binaryModelFolder / std::filesystem::relative(engineSourceFolder / filePath, engineSourceFolder / targetFolder);
-                    savePath.replace_extension(".lynxmesh");
-                    //Header del binario
-                    lynx::binary::headers::lynxMeshHeader header{};
-                    strncpy(header.magicNumber, "HSEM_NELI", sizeof(header.magicNumber) - 1);
-                    header.version = 1;
-                    header.vertexCount = toBinarize.vertexBufferData.size();
-                    header.indexCount = toBinarize.indexBufferData.size();
-
-                    if(!std::filesystem::exists(savePath.parent_path())){
-                        std::filesystem::create_directories(savePath.parent_path());
-                    }
-
-                    std::ofstream outFile(savePath, std::ios::binary);
-                    outFile.write(reinterpret_cast<const char*>(&header), sizeof(lynx::binary::headers::lynxMeshHeader));
-                    outFile.write(reinterpret_cast<const char*>(toBinarize.vertexBufferData.data()), sizeof(lynx::render::buffers::VertexBufferData) * toBinarize.vertexBufferData.size());
-                    outFile.write(reinterpret_cast<const char*>(toBinarize.indexBufferData.data()), sizeof(uint32_t) * toBinarize.indexBufferData.size());
-
-                    outFile.close();
-
-                    std::lock_guard<std::mutex> lock(fileWrite);
-
-                    uint32_t id = assetData[LYNX_ASSET_MANIFEST_ASSET_ID];
-                    std::string name = assetData[LYNX_ASSET_MANIFEST_ASSET_NAME];
-                    std::string path = std::filesystem::relative(savePath, binaryModelFolder);
-                    friendlyNameToID[name] = id;
-                    idToModelAsset.emplace(id, ModelAsset(id, path));
-                })
-            );
-        }
-
-        for (auto& f: futures){
-            f.get();
-        }*/
-    }
-
-    //Shader loading
-    if(manifestData.contains(LYNX_ASSET_MANIFEST_SHADERS)){
-        std::string targetFolder = "shaders";
-        std::filesystem::path shaderBinaryFolder = binaryDataFolder / targetFolder;
-        if (!std::filesystem::exists(shaderBinaryFolder))
-        {
-            std::filesystem::create_directories(shaderBinaryFolder);
-        }
-
-        for (const auto& shaderData: manifestData[LYNX_ASSET_MANIFEST_SHADERS])
-        {
-
-            std::string originalFilePath = shaderData[LYNX_ASSET_MANIFEST_ASSET_PATH];
-
-            auto sourcePath = sourceAssetFolders / originalFilePath;
-            auto savePath = binaryDataFolder / std::filesystem::relative(sourcePath, engineSourceFolder / "project_data/assets");
-            //zsavePath.replace_extension(".b_lynxshader");
-
-            auto path = std::filesystem::relative(savePath, binaryDataFolder);
-
-            uint32_t id = shaderData[LYNX_ASSET_MANIFEST_ASSET_ID];
-            std::string name = shaderData[LYNX_ASSET_MANIFEST_ASSET_NAME];
-
-            std::ifstream shaderFile(sourcePath);
-            json shader;
-
-            if(shaderFile.is_open()){
-                try
-                {
-                    shader = json::parse(shaderFile);
-                }catch (json::parse_error& e)
-                {
-                    LYNX_ERROR_P(DEBUG_PREFIX, "Problemas al leer shader en ruta %s. Error: %s", sourcePath.c_str(), e.what());
-                }
-            }else{
-                LYNX_ERROR_P(DEBUG_PREFIX, "Tratando de leer shader en la ruta %s y no se encontró, o logro abrir", sourcePath.c_str());
-                //return ErrorShader; //Enviando shader predefinido de error
-            }
-
-            lynx::graphics::LynxShader generatedShader(shader[LYNX_SHADER_FILE_NAME], shader[LYNX_SHADER_DIRECTORY], shader[LYNX_SHADER_HUMAN_REDEABLE_NAME]);
-
-            //auto generatedShader = lynx::graphics::lynxShaderUtils::generatelynxShaderFromAsset(ShaderAsset(id, path));
-
-            //Header del archivo binario
-            lynx::binary::headers::LynxShaderHeader header{};
-            header.version = 1;
-            strncpy(header.magicNumber, "REDAHS_NELI", sizeof(header.magicNumber) - 1);
-            header.fileNameSize = generatedShader.shaderFileName.size();
-            header.fileRouteSize = generatedShader.shaderRoute.string().size(); //Esta ruta es solo carpeta,  el nombre del archivo final se compone usando el filename y la extensión correspondiente a la API gráfica.
-            header.shaderNameSize = generatedShader.shaderName.size();
-
-            if(!std::filesystem::exists(savePath.parent_path()))
-            {
-                std::filesystem::create_directories(savePath.parent_path());
-            }
-
-            savePath.replace_extension(".lynxshader");
-
-            std::ofstream outFile(savePath,std::ios::binary);
-            outFile.write(reinterpret_cast<const char*>(&header),sizeof(lynx::binary::headers::LynxShaderHeader));
-            outFile.write(generatedShader.shaderFileName.c_str(), header.fileNameSize);
-            outFile.write(generatedShader.shaderRoute.c_str(), header.fileRouteSize);
-            outFile.write(generatedShader.shaderName.c_str(), header.shaderNameSize);
-            //outFile.write(reinterpret_cast<const char*>(&generatedShader), sizeof(lynx::graphics::lynxShader));
-
-            friendlyNameToID[name] = id;
-            idToShaderAsset.emplace(id, ShaderAsset(id, std::filesystem::relative(savePath,shaderBinaryFolder)));
+void initializeManifest(json& manifest) {
+    for(const std::string& group : MANIFEST_GROUPS) {
+        if(!manifest.contains(group) || !manifest[group].is_array()){
+            manifest[group] = json::array();
         }
     }
 
-    //Material loading
-    if(manifestData.contains(LYNX_ASSET_MANIFEST_MATERIALS)){
-        std::string targetFolder = "materials";
-        std::filesystem::path materialBinaryFolder = binaryDataFolder / targetFolder;
-        if (!std::filesystem::exists(materialBinaryFolder))
-        {
-            std::filesystem::create_directories(materialBinaryFolder);
-        }
+    if(!manifest.contains(LYNX_ASSET_MANIFEST_TOTAL_OF_ELEMENTS)) {
+        manifest[LYNX_ASSET_MANIFEST_TOTAL_OF_ELEMENTS] = 0;
+    }
+}
 
-        for (const auto& materialData: manifestData[LYNX_ASSET_MANIFEST_MATERIALS])
-        {
+std::string makeAssetKey(const std::string& group, const json& asset) {
+    return group + ":" + asset.value(LYNX_ASSET_MANIFEST_ASSET_PATH, std::string{});
+}
 
-            std::string originalFilePath = materialData[LYNX_ASSET_MANIFEST_ASSET_PATH];
+std::unordered_set<std::string> collectAssetKeys(const json& manifest) {
+    std::unordered_set<std::string> result;
+    for(const std::string& group : MANIFEST_GROUPS) {
+        if(!manifest.contains(group)) continue;
 
-            auto sourcePath = sourceAssetFolders / originalFilePath;
-            auto savePath = binaryDataFolder / std::filesystem::relative(sourcePath, engineSourceFolder / "project_data/assets");
-            //zsavePath.replace_extension(".b_lynxshader");
-
-            auto path = std::filesystem::relative(savePath, binaryDataFolder);
-
-            uint32_t id = materialData[LYNX_ASSET_MANIFEST_ASSET_ID];
-            std::string name = materialData[LYNX_ASSET_MANIFEST_ASSET_NAME];
-
-            std::ifstream materialFile(sourcePath);
-            json materialJson;
-
-            if(materialFile.is_open()){
-                try
-                {
-                    materialJson = json::parse(materialFile);
-                }catch (json::parse_error& e)
-                {
-                    LYNX_ERROR_P(DEBUG_PREFIX, "Problemas al leer shader en ruta %s. Error: %s", sourcePath.c_str(), e.what());
-                }
-            }else
-            {
-                LYNX_ERROR_P(DEBUG_PREFIX, "Tratando de leer shader en la ruta %s y no se encontró, o logro abrir", sourcePath.c_str());
-            }
-
-
-            lynx::graphics::LynxMaterial material;
-            material.materialName = materialJson.value(LYNX_MATERIAL_NAME, "Unnamed Material");
-            material.vertexShaderID = materialJson.value(LYNX_MATERIAL_VERTEX_SHADER_ID, 0);
-            material.fragmentShaderID = materialJson.value(LYNX_MATERIAL_FRAGMENT_SHADER_ID, 0);
-
-            // Corregí el typo en las constantes para que coincidan con el archivo de cabecera
-            material.vertexFunctionName = materialJson.value(LYNX_MATERIAL_VERTEX_SHADER_FUNCTION, "");
-            material.fragmentFunctionName = materialJson.value(LYNX_MATERIAL_FRAGMENT_SHADER_FUNCTION, "");
-
-            std::string renderQueueString = materialJson.value(LYNX_MATERIAL_RENDER_QUEUE, "Opaque");
-            auto it = stringToCorrectRenderQueue.find(renderQueueString);
-            if (it != stringToCorrectRenderQueue.end()) {
-                material.renderQueue = it->second;
-            }else {
-                material.renderQueue = lynx::enumerations::LYNX_GPU_RENDER_QUEUE_TYPE::LYNX_GPU_RENDER_QUEUE_OPAQUE;
-            }
-
-            // Procesar todas las propiedades con la nueva lógica
-            auto propData = materialJson.value(LYNX_MATERIAL_PROPERTIES_GROUP, json::array());
-            processScalarProperties<float>(propData, LYNX_MATERIAL_FLOAT_PROPERTY, material.properties);
-            processScalarProperties<uint32_t>(propData, LYNX_MATERIAL_INTEGER_PROPERTY, material.properties);
-            processScalarProperties<uint32_t>(propData, LYNX_MATERIAL_TEXTURE_PROPERTY, material.properties); // Las texturas se guardan como ID (uint32_t)
-
-            processVectorProperties<lynx::maths::vector::vec2>(propData, LYNX_MATERIAL_FLOAT2_PROPERTY, material.properties);
-            processVectorProperties<lynx::maths::vector::vec3>(propData, LYNX_MATERIAL_FLOAT3_PROPERTY, material.properties);
-            processVectorProperties<lynx::maths::vector::vec4>(propData, LYNX_MATERIAL_FLOAT4_PROPERTY, material.properties);
-            processVectorProperties<lynx::graphics::Color>(propData, LYNX_MATERIAL_COLOR_PROPERTY, material.properties);
-
-            //Save and binarize material file
-            lynx::binary::headers::LynxMaterialHeader header{};
-            header.version = 1;
-            strncpy(header.magicNumber, "LAIRETAM_NELI", sizeof(header.magicNumber) - 1);
-            header.materialNameSize = material.materialName.size();
-            header.vertexFunctionSize = material.vertexFunctionName.size();
-            header.fragmentFunctionSize = material.fragmentFunctionName.size();
-
-            if(!std::filesystem::exists(savePath.parent_path()))
-            {
-                std::filesystem::create_directories(savePath.parent_path());
-            }
-
-            savePath.replace_extension(".lynxmat");
-
-
-            //Orden de escritura!!!
-            //Header -> Ints del material (incluye el RenderQueue) -> strings del material ->  Properties (TODO)
-            std::ofstream outFile(savePath,std::ios::binary);
-            outFile.write(reinterpret_cast<const char*>(&header),sizeof(lynx::binary::headers::LynxMaterialHeader));
-            outFile.write(reinterpret_cast<const char*>(&material.vertexShaderID), sizeof(uint32_t));
-            outFile.write(reinterpret_cast<const char*>(&material.fragmentShaderID), sizeof(uint32_t));
-            outFile.write(reinterpret_cast<const char *>(&material.renderQueue), sizeof(LYNX_GPU_RENDER_QUEUE_TYPE));
-            outFile.write(material.materialName.c_str(), header.materialNameSize);
-            outFile.write(material.vertexFunctionName.c_str(), header.vertexFunctionSize);
-            outFile.write(material.fragmentFunctionName.c_str(), header.fragmentFunctionSize);
-
-            friendlyNameToID[name] = id;
-            idToMaterialAsset.emplace(id, MaterialAsset(id, std::filesystem::relative(savePath, materialBinaryFolder)));
+        for(const json& asset : manifest[group]) {
+            result.insert(makeAssetKey(group, asset));
         }
     }
 
-    //Guardando las texturas
-    if(manifestData.contains(LYNX_ASSET_MANIFEST_TEXTURES)) {
-        std::string targetFolder = "textures";
-        std::filesystem::path binaryTextureFolder = binaryDataFolder / targetFolder;
+    return result;
+}
 
-        if(!std::filesystem::exists(binaryTextureFolder)) {
-            std::filesystem::create_directories(binaryTextureFolder);
+file_route removeCategoryPrefix(const file_route& sourcePath, const std::string& category) {
+    const file_route prefix(category);
+    const file_route relative = sourcePath.lexically_relative(prefix);
+
+    if(relative.empty()) return sourcePath.filename();
+
+    const std::string relativeString = relative.generic_string();
+    if(relativeString.starts_with("..")) return sourcePath;
+
+    return relative;
+}
+
+file_route runtimePathForAsset(const std::string& group, const file_route& sourcePath) {
+    file_route result = removeCategoryPrefix(sourcePath, group);
+
+    if(group == LYNX_ASSET_MANIFEST_MODEL) {
+        result.replace_extension(".lynxmesh");
+    }else if(group == LYNX_ASSET_MANIFEST_TEXTURES) {
+        result.replace_extension(".lynxtex");
+    }else if(group == LYNX_ASSET_MANIFEST_AUDIO) {
+        result.replace_extension(".lynxaudio");
+    }else if(group == LYNX_ASSET_MANIFEST_SHADERS) {
+        result.replace_extension(".lynxshader");
+    }else if(group == LYNX_ASSET_MANIFEST_MATERIALS) {
+        result.replace_extension(".lynxmat");
+    }
+
+    return result;
+}
+
+template<typename AssetMap>
+void writeAssetMap(std::ofstream& output, const AssetMap& assets) {
+    for(const auto& [id, asset]: assets) {
+        const std::string path = asset.assetPath.generic_string();
+        const uint32_t pathSize = static_cast<uint32_t>(path.size());
+        output.write(reinterpret_cast<const char*>(&id), sizeof(id));
+        output.write(reinterpret_cast<const char*>(&pathSize), sizeof(pathSize));
+        output.write(path.data(), pathSize);
+    }
+}
+
+std::string assetExtension(const file_route& path) {
+    const auto extension = path.extension().string();
+    auto lower = extension;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const auto it = extensionToAssetType.find(lower);
+    return it != extensionToAssetType.end() && it->second == "assets/audio"
+        ? lower : extension;
+}
+
+template<typename UInt>
+void writeLittleEndian(std::ostream& output, UInt value) {
+    std::array<unsigned char, sizeof(UInt)> bytes{};
+    for(auto& byte : bytes) {
+        byte = static_cast<unsigned char>(value & 0xff);
+        value >>= 8;
+    }
+    output.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+}
+
+void writeAudioHeader(std::ostream& output, const lynx::binary::headers::LynxAudioHeader& header) {
+    using lynx::binary::headers::LynxAudioHeader;
+    constexpr auto paddingSize =
+        offsetof(LynxAudioHeader, frameCount) - (offsetof(LynxAudioHeader, channels) + sizeof(header.channels));
+    static_assert(offsetof(LynxAudioHeader, payloadSize) + sizeof(header.payloadSize) == sizeof(LynxAudioHeader));
+
+    output.write(header.magicNumber, sizeof(header.magicNumber));
+    writeLittleEndian(output, header.version);
+    writeLittleEndian(output, static_cast<uint32_t>(header.codec));
+    writeLittleEndian(output, header.sampleRate);
+    writeLittleEndian(output, header.channels);
+    if constexpr(paddingSize > 0) {
+        constexpr std::array<char, paddingSize> padding{};
+        output.write(padding.data(), padding.size());
+    }
+    writeLittleEndian(output, header.frameCount);
+    writeLittleEndian(output, header.payloadOffset);
+    writeLittleEndian(output, header.payloadSize);
+}
+
+void binarizeAudio(const file_route& source, const file_route& destination) {
+    using namespace lynx::binary::headers;
+    constexpr uint32_t sampleRate = 48000;
+    const auto sourceName = source.string();
+    const auto check = [&](int result, const char* operation) {
+        if(result >= 0) return;
+        char error[AV_ERROR_MAX_STRING_SIZE]{};
+        av_strerror(result, error, sizeof(error));
+        throw std::runtime_error(sourceName + ": " + operation + ": " + error);
+    };
+
+    AudioImportResources resources;
+    AVDictionary* options = nullptr;
+    av_dict_set(&options, "protocol_whitelist", "file", 0);
+    av_dict_set(&options, "format_whitelist", "mp3,wav,aiff,flac", 0);
+    const int openResult = avformat_open_input(&resources.input, sourceName.c_str(), nullptr, &options);
+    av_dict_free(&options);
+    check(openResult, "abrir audio");
+    check(avformat_find_stream_info(resources.input, nullptr), "leer pistas");
+
+    const AVCodec* codec = nullptr;
+    const int streamIndex = av_find_best_stream(resources.input, AVMEDIA_TYPE_AUDIO,
+                                               -1, -1, &codec, 0);
+    check(streamIndex, "seleccionar pista de audio");
+    resources.decoder = avcodec_alloc_context3(codec);
+    resources.packet = av_packet_alloc();
+    resources.frame = av_frame_alloc();
+    if(!resources.decoder || !resources.packet || !resources.frame) {
+        throw std::bad_alloc();
+    }
+
+    AVCodecContext* decoder = resources.decoder;
+    check(avcodec_parameters_to_context(decoder, resources.input->streams[streamIndex]->codecpar),
+          "leer parámetros del códec");
+    decoder->err_recognition = AV_EF_EXPLODE;
+    check(avcodec_open2(decoder, codec, nullptr), "abrir decodificador");
+
+    const int channels = decoder->ch_layout.nb_channels;
+    const int inputRate = decoder->sample_rate;
+    const AVSampleFormat inputFormat = decoder->sample_fmt;
+    if((channels != 1 && channels != 2) || inputRate <= 0) {
+        throw std::runtime_error(sourceName + ": se requiere audio mono o estéreo con frecuencia válida");
+    }
+
+    AVChannelLayout layout{};
+    av_channel_layout_default(&layout, channels);
+    AVChannelLayout* inputLayout = decoder->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC
+        ? &layout : &decoder->ch_layout;
+    check(swr_alloc_set_opts2(&resources.converter, &layout, AV_SAMPLE_FMT_S16, sampleRate,
+                              inputLayout, inputFormat, inputRate, 0, nullptr),
+          "configurar conversión a PCM");
+    check(swr_init(resources.converter), "iniciar conversión a PCM");
+
+    std::filesystem::create_directories(destination.parent_path());
+    std::ofstream output;
+    output.exceptions(std::ios::failbit | std::ios::badbit);
+    output.open(destination, std::ios::binary | std::ios::trunc);
+    LynxAudioHeader header{};
+    std::strncpy(header.magicNumber, "OIDUA_XNYL", sizeof(header.magicNumber) - 1);
+    header.version = 1;
+    header.codec = LynxAudioCodec::PCM16LE;
+    header.sampleRate = sampleRate;
+    header.channels = static_cast<uint32_t>(channels);
+    header.payloadOffset = sizeof(header);
+    writeAudioHeader(output, header);
+
+    uint64_t frameCount = 0;
+    std::vector<int16_t> samples;
+    std::vector<char> bytes;
+    const auto convert = [&](const uint8_t** input, int inputFrames) {
+        const int capacity = swr_get_out_samples(resources.converter, inputFrames);
+        check(capacity, "calcular capacidad del remuestreo");
+        samples.resize(static_cast<size_t>(std::max(capacity, 1)) * channels);
+        uint8_t* planes[] = {reinterpret_cast<uint8_t*>(samples.data())};
+        const int frames = swr_convert(resources.converter, planes, std::max(capacity, 1),
+                                       input, inputFrames);
+        check(frames, "remuestrear audio");
+        const size_t sampleCount = static_cast<size_t>(frames) * channels;
+        bytes.resize(sampleCount * 2);
+        for(size_t i = 0; i < sampleCount; ++i) {
+            const auto value = static_cast<uint16_t>(samples[i]);
+            bytes[2 * i] = static_cast<char>(value & 0xff);
+            bytes[2 * i + 1] = static_cast<char>(value >> 8);
         }
+        if(!bytes.empty()) output.write(bytes.data(), bytes.size());
+        frameCount += frames;
+        return frames;
+    };
 
-        auto data = manifestData[LYNX_ASSET_MANIFEST_TEXTURES];
-        size_t total = data.size();
-        size_t threads = jobSystem.AvailableThreads();
-        size_t chunkSize = (total + threads - 1) / threads;
-        size_t numChunks = (total + chunkSize - 1) / chunkSize;
+    const auto receiveFrames = [&] {
+        for(;;) {
+            const int result = avcodec_receive_frame(decoder, resources.frame);
+            if(result == AVERROR(EAGAIN) || result == AVERROR_EOF) return;
+            check(result, "decodificar audio");
 
-        LYNX_LOG_P(DEBUG_PREFIX, "Texturas - Total: %i, Chunks: %i", total, numChunks);
+            const AVFrame* frame = resources.frame;
+            if(frame->ch_layout.nb_channels != channels || frame->sample_rate != inputRate ||
+               frame->format != inputFormat) {
+                throw std::runtime_error(sourceName + ": el formato de audio cambió dentro de la pista");
+            }
 
-        lynx::job_system::JobGroup group;
-        std::vector<std::unordered_map<std::string, uint32_t>> localFriendlyNameToID(numChunks);
-        std::vector<std::unordered_map<uint32_t, TextureAsset>> localIDToTextureAsset(numChunks);
-
-        for(size_t i = 0; i < numChunks; i++) {
-            size_t start = i * chunkSize;
-            size_t end = std::min(start + chunkSize, total);
-
-            jobSystem.SubmitJob([=, &sourceAssetFolders, &engineSourceFolder, &binaryTextureFolder, &data, &localFriendlyNameToID, &localIDToTextureAsset]() {
-                for(size_t j = start; j < end; j++){
-                    std::string filePath = data[j][LYNX_ASSET_MANIFEST_ASSET_PATH];
-                    auto texturePath = sourceAssetFolders / filePath;
-
-                    // Calculamos la ruta de destino ANTES de hacer nada
-                    auto metaPath = texturePath;
-                    metaPath.replace_extension(".meta_lynxtex");
-
-                    auto savePath = binaryTextureFolder / std::filesystem::relative(texturePath, engineSourceFolder / "project_data/assets/textures");
-                    savePath.replace_extension(".lynxtex");
-
-                    LYNX_LOG_P(DEBUG_PREFIX, "Path de la textura es: %s", texturePath.c_str());
-                    LYNX_LOG_P(DEBUG_PREFIX, "Engine sources folder es: %s", engineSourceFolder.c_str());
-  
-
-
-                    if(!std::filesystem::exists(metaPath)){
-                        //No existe metadatos, los creamos.
-                        nlohmann::json defaultMetadata = {
-                            {"version", 1},
-                            {"settings", {
-                                {"compress", true},
-                                {"sRGB", true},
-                                {"filter", "linear"}
-                            }},
-                            {
-                                "atlas", {
-                                    {"enabled", false},
-                                    {"sprites", nlohmann::json::array()}
-                                }
-                            }
-                        };
-
-                        std::ofstream newMetaFile(metaPath);
-                        newMetaFile << defaultMetadata.dump(4);
-                        newMetaFile.close();
-
-                        LYNX_LOG_P(DEBUG_PREFIX, "Auto-generado .meta_lynxtex por defecto para: %s", filePath.c_str());
-                    }
-
-                    // --- 1. LÓGICA DE CACHÉ ---
-                    bool needsBinarization = true;
-
-                    if (std::filesystem::exists(savePath)) {
-                        // Obtener la fecha de la última modificación de ambos archivos
-                        auto sourceTime = std::filesystem::last_write_time(texturePath);
-                        auto targetTime = std::filesystem::last_write_time(savePath);
-                        auto metaTime = std::filesystem::last_write_time(metaPath);
-
-                        bool pngChanged = sourceTime > targetTime;
-                        bool metaChanged = metaTime > targetTime;
-
-                        // Si el binario es más nuevo o igual que el PNG original, no hay cambios.
-                        if (!pngChanged && !metaChanged) {
-                            needsBinarization = false;
-                        }
-                    }
-
-                    // Si no necesita binarizarse, nos saltamos el costo de CPU
-                    if (!needsBinarization) {
-                        // ¡IMPORTANTE! Aunque no comprimamos, TENEMOS que registrar la textura en el mapa 
-                        // para que el assets.b_lynxmanifest final sepa que existe.
-                        uint32_t id = data[j][LYNX_ASSET_MANIFEST_ASSET_ID];
-                        std::string name = data[j][LYNX_ASSET_MANIFEST_ASSET_NAME];
-                        std::string path = std::filesystem::relative(savePath, binaryTextureFolder).string();
-
-                        localFriendlyNameToID[i][name] = id;
-                        localIDToTextureAsset[i].emplace(id, TextureAsset(id, path));
-                        
-                        LYNX_LOG_P(DEBUG_PREFIX, "Saltando textura ya cacheada: %s", name.c_str());
-                        continue; // Pasar a la siguiente textura del bucle
-                    }
-
-                    int width, height, channels;
-                    //Dato importante, stbi_load fuerza la carga en 4 canales, algo importante para la compresión de las texturas.
-                    uint8_t* rawPixels = stbi_load(texturePath.string().c_str(), &width, &height, &channels, 4);
-
-                    if(!rawPixels) {
-                        LYNX_WARNING_P(DEBUG_PREFIX, "Fallo la carga de la textura cruda: %s", texturePath.string().c_str());
-                        continue;
-                    }
-
-                    ApplyEdgeBleeding(rawPixels, width, height); //Filtrado de la textura :)
-                    
-                    //Parseo de los metadatos y calculo del atlas de la textura
-                    std::vector<lynx::binary::headers::LynxAtlasSpriteInfo> atlasSprite;
-                    bool compressTexture = true;
-
-                    if(std::filesystem::exists(metaPath)) {
-                        std::ifstream metaFile(metaPath);
-                        json metaJson;
-                        metaFile >> metaJson;
-
-                        if(metaJson.contains("settings") && metaJson["settings"].contains("compress")){
-                            compressTexture = metaJson["settings"]["compress"];
-                        }
-
-                        //Calculo de las UV (0 - 1) para cada sprite en la textura
-                        if(metaJson.contains("atlas") && metaJson["atlas"]["enabled"] == true){
-                            for(const auto& sprite : metaJson["atlas"]["sprites"]) {
-                                lynx::binary::headers::LynxAtlasSpriteInfo spriteInfo{};
-                                spriteInfo.id = sprite["id"];
-
-                                float x = sprite["x"];
-                                float y = sprite["y"];
-                                float w = sprite["w"];
-                                float h = sprite["h"];
-
-                                //Conversion a espacio UV
-                                spriteInfo.uvRect[0] = x / static_cast<float>(width);
-                                spriteInfo.uvRect[1] = y / static_cast<float>(height);
-                                spriteInfo.uvRect[2] = w / static_cast<float>(width);
-                                spriteInfo.uvRect[3] = h / static_cast<float>(height);
-
-                                atlasSprite.push_back(spriteInfo);
-                            }
-                        }
-                    } 
-
-
-                    std::vector<lynx::binary::headers::TexturePayloadInfo> toc; //1 payload por cada textura usada
-                    std::vector<std::vector<uint8_t>> compressedBlobs;
-
-                    bool needsASTC = 
-                    compressTexture && 
-                    (
-                        actualCompileOption == CompileTargetOptions::macOS || 
-                        actualCompileOption == CompileTargetOptions::macOS_arm || 
-                        actualCompileOption == CompileTargetOptions::iOS || 
-                        actualCompileOption == CompileTargetOptions::tvOS || 
-                        actualCompileOption == CompileTargetOptions::Android ||
-                        actualCompileOption == CompileTargetOptions::iOS_simulator ||
-                        actualCompileOption == CompileTargetOptions::tvOS_simulator
-                    );
-
-                    bool needsBC7 = compressTexture && 
-                    (
-                        actualCompileOption == CompileTargetOptions::Windows || 
-                        actualCompileOption == CompileTargetOptions::Linux || 
-                        actualCompileOption == CompileTargetOptions::macOS || 
-                        actualCompileOption == CompileTargetOptions::macOS_x86_64 ||
-                        actualCompileOption == CompileTargetOptions::iOS_simulator ||
-                        actualCompileOption == CompileTargetOptions::tvOS_simulator
-                    );
-                
-                    //Comprimir a ASTC
-                    if(needsASTC){
-                        auto blob = CompressToASTC(rawPixels, width, height);
-                        compressedBlobs.push_back(blob);
-
-                        lynx::binary::headers::TexturePayloadInfo info{};
-                        info.format = lynx::enumerations::LYNX_GPU_TEXTURE_PIXEL_FORMAT_TYPE::LYNX_GPU_TEXTURE_PIXEL_FORMAT_ASTC_4X4_UNORM;
-                        info.dataSize = blob.size();
-                        toc.push_back(info);
-                    }
-
-                    //Comprimir usando BC7
-                    if(needsBC7) {
-                        auto blob = CompressToBC7(rawPixels, width, height);
-                        compressedBlobs.push_back(blob);
-
-                        lynx::binary::headers::TexturePayloadInfo info{};
-                        info.format = lynx::enumerations::LYNX_GPU_TEXTURE_PIXEL_FORMAT_TYPE::LYNX_GPU_TEXTURE_PIXEL_FORMAT_BC7_UNORM;
-                        info.dataSize = blob.size();
-                        toc.push_back(info);
-                    }
-
-                    //Fallback por si es desconocida la plataforma
-                    if(toc.empty()){
-                        size_t byteSize = width * height * 4;
-                        std::vector<uint8_t> blob(rawPixels, rawPixels + byteSize);
-                        compressedBlobs.push_back(blob);
-
-                        lynx::binary::headers::TexturePayloadInfo info{};
-                        info.format = lynx::enumerations::LYNX_GPU_TEXTURE_PIXEL_FORMAT_TYPE::LYNX_GPU_TEXTURE_PIXEL_FORMAT_RGBA8_UNORM;
-                        info.dataSize = blob.size();
-                        toc.push_back(info);
-                    }
-
-                    stbi_image_free(rawPixels);
-
-                    //Calculo de los offsets
-                    uint64_t baseDataSize = sizeof(lynx::binary::headers::LynxTextureHeader) +
-                        (sizeof(lynx::binary::headers::TexturePayloadInfo) * toc.size()) +
-                        (sizeof(lynx::binary::headers::LynxAtlasSpriteInfo) * atlasSprite.size());
-                    
-                    uint64_t currentOffset = baseDataSize;
-
-                    for(size_t k = 0; k < toc.size(); k++){
-                        toc[k].offset = currentOffset;
-                        currentOffset += toc[k].dataSize;
-                    }
-
-                    //Generar el archivo binario
-                    lynx::binary::headers::LynxTextureHeader header{};
-                    strncpy(header.magicNumber, "ERUTXET_NELI", sizeof(header.magicNumber) - 1);
-                    header.version = 1;
-                    header.width = width;
-                    header.height = height;
-                    header.channels = 4;
-                    header.mipLevels = 1;
-                    header.payloadCount = toc.size();
-                    header.atlasSpriteCount = atlasSprite.size();
-
-                    //auto savePath = binaryTextureFolder / std::filesystem::relative(engineSourceFolder / filePath, engineSourceFolder / targetFolder);
-                    //savePath.replace_extension(".lynxtex");
-
-                    if(!std::filesystem::exists(savePath.parent_path())){
-                        std::error_code ec;
-                        std::filesystem::create_directories(savePath.parent_path(), ec);
-                    }
-
-                    std::ofstream outFile(savePath, std::ios::binary);
-                    //Escribiendo los datos
-                    outFile.write(reinterpret_cast<const char*>(&header), sizeof(lynx::binary::headers::LynxTextureHeader));
-                    outFile.write(reinterpret_cast<const char*>(toc.data()), sizeof(lynx::binary::headers::TexturePayloadInfo) * toc.size());
-                    if(!atlasSprite.empty()) {
-                        outFile.write(reinterpret_cast<const char*>(atlasSprite.data()), sizeof(lynx::binary::headers::LynxAtlasSpriteInfo) * atlasSprite.size());
-                    }
-                    for(const auto& blob: compressedBlobs){
-                        outFile.write(reinterpret_cast<const char*>(blob.data()), blob.size());
-                    }
-                    outFile.close();
-
-                    //Registrar en el manifiesto
-                    uint32_t id = data[j][LYNX_ASSET_MANIFEST_ASSET_ID];
-                    std::string name = data[j][LYNX_ASSET_MANIFEST_ASSET_NAME];
-
-                    LYNX_LOG_P(DEBUG_PREFIX, "Save Path de la textura: %s", savePath.c_str());
-                    LYNX_LOG_P(DEBUG_PREFIX, "Binary Data Folder: %s", binaryDataFolder.c_str());
-
-                    std::string path = std::filesystem::relative(savePath, binaryDataFolder / "textures").string();
-                    LYNX_LOG_P(DEBUG_PREFIX, "Path guardado es : %s", path.c_str());
-
-                    localFriendlyNameToID[i][name] = id;
-                    localIDToTextureAsset[i].emplace(id, TextureAsset(id, path));
-                }   
-            }, &group);
+            const uint8_t* planes[2] = {frame->extended_data[0], nullptr};
+            if(channels == 2 && av_sample_fmt_is_planar(inputFormat)) {
+                planes[1] = frame->extended_data[1];
+            }
+            convert(planes, frame->nb_samples);
+            av_frame_unref(resources.frame);
         }
+    };
 
-        group.Wait();
-
-        //Integrar los resultados en el hilo principal
-        for(size_t i = 0; i < numChunks; i++){
-            for(auto [name, id]: localFriendlyNameToID[i]){
-                friendlyNameToID[name] = id;
+    int readResult;
+    while((readResult = av_read_frame(resources.input, resources.packet)) >= 0) {
+        if(resources.packet->stream_index == streamIndex) {
+            if(resources.packet->flags & AV_PKT_FLAG_CORRUPT) {
+                throw std::runtime_error(sourceName + ": paquete de audio dañado");
             }
-            for(auto [id, asset]: localIDToTextureAsset[i]){
-                idToTextureAsset.emplace(id, asset);
-            }
+            check(avcodec_send_packet(decoder, resources.packet), "enviar paquete al decodificador");
+            receiveFrames();
         }
+        av_packet_unref(resources.packet);
+    }
+    if(readResult != AVERROR_EOF) check(readResult, "leer paquetes de audio");
+    if(resources.input->pb) check(resources.input->pb->error, "leer archivo de audio");
+    check(avcodec_send_packet(decoder, nullptr), "finalizar decodificador");
+    receiveFrames();
+    while(convert(nullptr, 0) > 0) {}
 
-        LYNX_LOG_P(DEBUG_PREFIX, "Texturas binarizadas de forma correcta");
+    if(frameCount == 0) {
+        throw std::runtime_error(sourceName + ": la pista no contiene muestras");
     }
 
-    if(manifestData.contains(LYNX_ASSET_MANIFEST_AUDIO)) {
-        const auto& audio = manifestData[LYNX_ASSET_MANIFEST_AUDIO];
-        const auto binaryAudioFolder = binaryDataFolder / "audio";
-        std::unordered_set<std::string> outputPaths;
-
-        for(const auto& asset : audio) {
-            const uint32_t id = asset.at(LYNX_ASSET_MANIFEST_ASSET_ID);
-            const std::string name = asset.at(LYNX_ASSET_MANIFEST_ASSET_NAME);
-            const file_route relative = asset.at(LYNX_ASSET_MANIFEST_ASSET_PATH).get<std::string>();
-            if(!relative.has_parent_path() || relative.has_root_path() || *relative.begin() != "audio" ||
-               std::find(relative.begin(), relative.end(), file_route("..")) != relative.end()) {
-                throw std::runtime_error("Ruta de audio inválida en el manifiesto: " + relative.string());
-            }
-
-            const auto source = sourceAssetFolders / relative;
-            const auto runtimePath = runtimePathForAsset(LYNX_ASSET_MANIFEST_AUDIO, relative.lexically_normal());
-            const auto destination = binaryAudioFolder / runtimePath;
-            if(!outputPaths.insert(runtimePath.generic_string()).second ||
-               std::filesystem::exists(destination)) {
-                throw std::runtime_error("Dos fuentes de audio generan el mismo binario: " + destination.string());
-            }
-            if(!friendlyNameToID.emplace(name, id).second || idToAudioAsset.contains(id)) {
-                throw std::runtime_error("Nombre o ID de audio duplicado: " + name);
-            }
-
-            try {
-                binarizeAudio(source, destination);
-            }catch(const std::exception& exception) {
-                throw std::runtime_error("No se pudo binarizar " + source.string() + ": " + exception.what());
-            }
-            idToAudioAsset.emplace(id, AudioAsset(id, runtimePath));
-        }
-    }
-
-    //3 - Generar un manifiesto para los binarios.
-    //No necesito un manifiesto en JSON, mejor volcar los mapas de memoria en un archivo, así no tenemos que volver a cargar y configurar estos, sino que sea solo una lectura.
-
-    //4 - Guardar ese manifiesto
-    std::filesystem::path manifiestPath = binaryDataFolder / "manifests" / "assets.lynxmanifest";
-    if(!std::filesystem::exists(manifiestPath.parent_path())){
-        std::filesystem::create_directories(manifiestPath.parent_path());
-    }
-
-    lynx::binary::headers::LynxManifestHeader manifestHeader{};
-    strncpy(manifestHeader.magicNumber, "TSEFINAM_NELI", sizeof(manifestHeader.magicNumber) - 1);
-    manifestHeader.version = idToAudioAsset.empty() ? 1 : 2;
-    manifestHeader.totalOfNamesToID = friendlyNameToID.size();
-    manifestHeader.totalOfModels = idToModelAsset.size();
-    manifestHeader.totalOfTextures = idToTextureAsset.size();
-    manifestHeader.totalOfShaders = idToShaderAsset.size();
-    manifestHeader.totalOfMaterials = idToMaterialAsset.size();
-
-    std::ofstream binaryFile(manifiestPath, std::ios::binary);
-    binaryFile.write(reinterpret_cast<const char*>(&manifestHeader), sizeof(lynx::binary::headers::LynxManifestHeader));
-    //Escribimos el Array de friend Name to ID
-    for(auto& pair: friendlyNameToID){
-        //Orden -> ID, SizeOfName, Name
-        uint32_t ID = pair.second;
-        std::string friendName = pair.first;
-        uint32_t friendNameSize = friendName.length();
-
-        binaryFile.write(reinterpret_cast<const char*>(&ID), sizeof(ID));
-        binaryFile.write(reinterpret_cast<const char*>(&friendNameSize), sizeof(friendNameSize));
-        binaryFile.write(friendName.c_str(), friendNameSize);
-    }
-
-    //Array ID to Model
-    for(auto& pair: idToModelAsset){
-        //Orden -> ID, SizeOfPath, Path
-        uint32_t ID = pair.first;
-        std::string path = pair.second.assetPath.string();
-        uint32_t pathSize = path.length();
-
-        binaryFile.write(reinterpret_cast<const char*>(&ID), sizeof(ID));
-        binaryFile.write(reinterpret_cast<const char*>(&pathSize), sizeof(pathSize));
-        binaryFile.write(path.c_str(),pathSize);
-    }
-    //Array ID to Texture
-    for(auto& pair: idToTextureAsset){
-        //Orden -> ID, SizeOfPath, Path
-        uint32_t ID = pair.first;
-        std::string path = pair.second.assetPath.string();
-        uint32_t pathSize = path.length();
-
-        binaryFile.write(reinterpret_cast<const char*>(&ID), sizeof(ID));
-        binaryFile.write(reinterpret_cast<const char*>(&pathSize), sizeof(pathSize));
-        binaryFile.write(path.c_str(),pathSize);
-    }
-    //Array ID to Shader
-    for (auto& pair: idToShaderAsset)
-    {
-        //Orden -> ID, SizeOfPath, Path
-        uint32_t ID = pair.first;
-        ShaderAsset shader = pair.second;
-        std::string path = shader.assetPath.string();
-        uint32_t pathSize = path.length();
-
-        binaryFile.write(reinterpret_cast<const char*>(&ID), sizeof(ID));
-        binaryFile.write(reinterpret_cast<const char*>(&pathSize), sizeof(pathSize));
-        binaryFile.write(path.c_str(),pathSize);
-    }
-    //Array ID to Material
-    for (auto& pair: idToMaterialAsset)
-    {
-        //Orden -> ID, SizeOfPath, Path
-        uint32_t ID = pair.first;
-        MaterialAsset material = pair.second;
-        //auto shaderPath = shader.shaderRoute / shader.shaderName / ".b_lynxshader";
-        std::string path = material.assetPath.string();
-        uint32_t pathSize = path.length();
-
-        binaryFile.write(reinterpret_cast<const char*>(&ID), sizeof(ID));
-        binaryFile.write(reinterpret_cast<const char*>(&pathSize), sizeof(pathSize));
-        binaryFile.write(path.c_str(),pathSize);
-    }
-
-    writeAudioManifestSection(binaryFile, idToAudioAsset);
-    binaryFile.close();
-    LYNX_WARNING_P(DEBUG_PREFIX, "End of binarization: %.4f", lynx::time::Time::getTotalTime());
+    header.frameCount = frameCount;
+    header.payloadSize = frameCount * header.channels * sizeof(int16_t);
+    output.seekp(0);
+    writeAudioHeader(output, header);
+    output.close();
 }
 
 lynx::graphics::MeshData loadModelData(std::filesystem::path modelPath){
-        //std::filesystem::path meshFilePath = core::FileManager::fileRoute(meshPath, LYNX_FILE_TYPE_NONE);
+
         Assimp::Importer importer;
 
-        const aiScene* scene = importer.ReadFile(modelPath, aiProcess_Triangulate | aiProcess_ConvertToLeftHanded | aiProcess_JoinIdenticalVertices);        
+        const aiScene* scene = importer.ReadFile(modelPath, aiProcess_Triangulate | aiProcess_ConvertToLeftHanded | aiProcess_JoinIdenticalVertices);
         if(!scene || !scene->HasMeshes()){
             LYNX_WARNING_P(DEBUG_PREFIX, "El objeto en la ruta %s no contenía ningún dato del tipo Mesh o ocurrió un error. Favor de revisar la información del archivo. Error: %s", modelPath.string().c_str(), importer.GetErrorString());
             return lynx::graphics::MeshData{};
@@ -2241,7 +1962,6 @@ lynx::graphics::MeshData loadModelData(std::filesystem::path modelPath){
         return meshData;
     }
 
-
 // Función auxiliar para procesar un objeto de propiedades escalares (float, int).
 template<typename T>
 void processScalarProperties(const nlohmann::json& jsonData, const std::string& key, std::unordered_map<std::string, lynx::graphics::MaterialProperty>& properties) {
@@ -2254,8 +1974,6 @@ void processScalarProperties(const nlohmann::json& jsonData, const std::string& 
         }
     }
 }
-
-
 
 // Función auxiliar para procesar un objeto de propiedades vectoriales (vec2, vec3, Color).
 template<typename VecType>
@@ -2298,7 +2016,7 @@ std::vector<uint8_t> CompressToBC7(const uint8_t* pixels, int width, int height)
     // BC7 usa bloques de 4x4 pixeles. Cada bloque se comprime a 16 bytes.
     int blocksX = (width + 3) / 4;
     int blocksY = (height + 3) / 4;
-    
+
     std::vector<uint8_t> compressedData(blocksX * blocksY * 16);
     uint8_t* destPtr = compressedData.data();
 
@@ -2344,7 +2062,7 @@ std::vector<uint8_t> CompressToASTC(const uint8_t* pixels, int width, int height
     image.dim_y = height;
     image.dim_z = 1;
     image.data_type = ASTCENC_TYPE_U8;
-    
+
     // ASTC pide un array de punteros a los "slices" (solo tenemos 1 porque es 2D)
     void* data_slices[1] = { (void*)pixels };
     image.data = data_slices;
@@ -2374,16 +2092,16 @@ void ApplyEdgeBleeding(uint8_t* pixels, int width, int height) {
     for (int y = 0; y < height; ++y) {
         for (int x = 0; x < width; ++x) {
             size_t idx = ((y * width) + x) * 4;
-            
+
             if (pixels[idx + 3] == 0) { // Si el alpha es 0
                 // Buscar un vecino opaco (arriba, abajo, izquierda, derecha)
                 int neighborsX[] = {0, 0, -1, 1};
                 int neighborsY[] = {-1, 1, 0, 0};
-                
+
                 for (int i = 0; i < 4; ++i) {
                     int nx = x + neighborsX[i];
                     int ny = y + neighborsY[i];
-                    
+
                     if (nx >= 0 && nx < width && ny >= 0 && ny < height) {
                         size_t nIdx = ((ny * width) + nx) * 4;
                         if (pixels[nIdx + 3] > 0) { // Si el vecino es opaco
@@ -2398,3 +2116,5 @@ void ApplyEdgeBleeding(uint8_t* pixels, int width, int height) {
         }
     }
 }
+
+} // namespace

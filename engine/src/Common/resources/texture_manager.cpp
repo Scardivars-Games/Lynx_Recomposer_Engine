@@ -34,7 +34,7 @@ namespace lynx::resources::texture {
             lynx::binary::headers::LynxTextureHeader texHeader{};
             readTex.read(reinterpret_cast<char*>(&texHeader), sizeof(texHeader));            
 
-            if(std::string(texHeader.magicNumber) != "ERUTXET_NELI"){
+            if(std::string(texHeader.magicNumber) != "ERUTXET_XNYL"){
                 LYNX_ERROR_P(DEBUG_PREFIX, "La cabezera del texture ubicado en %s no es compatible con este programa", loadPath.c_str());
                 return {};
             }

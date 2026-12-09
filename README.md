@@ -61,10 +61,12 @@ The project configuration defines the app metadata, initial scene ID, window set
 ## macOS SDK
 
 ```sh
-./install-sdk.sh
+./install-sdk-macos.sh            # Debug (default)
+./install-sdk-macos.sh --release  # Release
+./install-sdk-macos.sh --both     # Debug and Release
 ```
 
-The script builds the Release engine for the host Mac's architecture and installs the SDK in `dist/LynxSDK-macos-<architecture>-release/`. Pass an installation directory as the first argument to override the default. The SDK includes the engine library, headers, tools, component schema, asset manifest, and precompiled assets.
+The script builds a universal macOS engine library for arm64 and x86_64. It installs each configuration in its own directory, `dist/LynxSDK-macOS-debug/` or `dist/LynxSDK-macOS-release/`. Pass a base directory to override `dist`, for example `./install-sdk-macos.sh --both ~/SDKs`. The SDK includes the engine library, headers, host tools, component schema, asset manifest, and precompiled assets.
 
 To use the SDK from another CMake project, add its installation directory to `CMAKE_PREFIX_PATH`, call `find_package(LynxRecomposerEngine CONFIG REQUIRED)`, and link against `Lynx::Engine`. To include Slang in the SDK, set `LRE_SLANG_DIR` to a macOS Slang distribution containing `bin/slangc` and its libraries.
 

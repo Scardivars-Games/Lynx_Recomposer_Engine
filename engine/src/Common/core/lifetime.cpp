@@ -9,13 +9,18 @@
 #include <lynx/ecs/system_registry.h>
 #include <lynx/resources/texture_manager.h>
 #include <lynx/resources/scene_manager.h>
+#include <lynx/audio/audio_system.h>
 
 //API públicas del motor
 #include <lynx_public/API/input_api.h>
 #include <lynx_public/API/scenes_api.h>
+#include <lynx_public/API/audio_api.h>
 #include <memory>
 #include <lynx/core/runtime_configuration.h>
 #include <utility>
+#include "lynx/audio/audio_native.h"
+#include "lynx/audio/audio_runtime_state.h"
+#include "lynx/resources/audio_manager.h"
 
 //FOR NO-EDITOR GAME
 //#include <lynx_examples/gravity.h>
@@ -132,6 +137,11 @@ namespace lynx{
         engineContext->p_textureManager = std::make_unique<lynx::resources::texture::TextureManager>(engineContext.get());
         engineContext->p_sceneManager = std::make_unique<lynx::resources::scene::SceneManager>(engineContext.get());
 
+        //Sistemas del audio
+        engineContext->p_audioNative = lynx::audio::CreateAudioNative(lynx::ecs::systems::AudioSystem::voiceCount);
+        engineContext->p_audioManager = std::make_unique<lynx::resources::audio::AudioManager>(engineContext.get());
+        engineContext->p_audioState = std::make_unique<lynx::audio::AudioRuntimeState>();
+
         if(registerReflection == nullptr) {
         LYNX_EXECUTE_ERROR_P(
                 DEBUG_PREFIX,
@@ -245,6 +255,7 @@ namespace lynx{
         //Inicializar APIS del motor.
         lynx::engine::api::InputAPI::Init(engineContext.get());
         lynx::engine::api::ScenesAPI::Init(engineContext.get());
+        lynx::engine::api::AudioAPI::Init(engineContext.get());
 
 #if !LYNX_ONLY_ECS
         //El init de los script generar actualmente componentes, por eso es necesario que sea primero.
@@ -435,6 +446,17 @@ namespace lynx{
         //auto data = engineContext->p_coordinator->getDebugSnapshot();
        // LYNX_WARNING_P("ECS DEBUG", data.toString().c_str());
 #endif
+        if(engineContext->p_audioState) {
+                lynx::engine::api::AudioAPI::Shutdown();
+
+                if(const auto audioSystem = engineContext->p_coordinator->getSystem<lynx::ecs::systems::AudioSystem>()) {
+                        audioSystem->Shutdown();
+                }
+
+                engineContext->p_audioState.reset();
+                engineContext->p_audioManager.reset();
+                engineContext->p_audioNative.reset();
+        }
 
         engineContext->p_jobSystem->StopJobSystem();
     }

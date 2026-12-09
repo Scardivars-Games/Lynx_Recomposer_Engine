@@ -44,6 +44,15 @@
         }
     },
 
+    "audio": {
+        "channels": {
+            "Music": 0,
+            "VFX": 1,
+            "UI": 2,
+            "Voice": 3
+        }
+    },
+
     "predefinedAssetID": {
         "errorShader": 7,
         "errorMaterial": 4,

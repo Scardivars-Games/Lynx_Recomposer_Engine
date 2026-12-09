@@ -173,6 +173,66 @@ string(JSON LRE_CUSTOM_TAGS GET "${LRE_PROJECT_ECS}" tags)
     endif()
 endif()
 
+set(LRE_AUDIO_CHANNELS_CPP "")
+set(LRE_USED_AUDIO_SLOTS "")
+
+string(JSON LRE_AUDIO_TYPE ERROR_VARIABLE LRE_AUDIO_ERROR
+    TYPE "${LRE_PROJECT_JSON}" audio)
+
+if(LRE_AUDIO_ERROR STREQUAL "NOTFOUND")
+    if(NOT LRE_AUDIO_TYPE STREQUAL "OBJECT")
+        message(FATAL_ERROR "audio debe ser un objeto")
+    endif()
+
+    string(JSON LRE_CHANNELS_TYPE ERROR_VARIABLE LRE_CHANNELS_ERROR
+        TYPE "${LRE_PROJECT_JSON}" audio channels)
+
+    if(LRE_CHANNELS_ERROR STREQUAL "NOTFOUND")
+        if(NOT LRE_CHANNELS_TYPE STREQUAL "OBJECT")
+            message(FATAL_ERROR "audio.channels debe ser un objeto")
+        endif()
+
+        string(JSON LRE_CHANNELS GET "${LRE_PROJECT_JSON}" audio channels)
+        string(JSON LRE_CHANNEL_COUNT LENGTH "${LRE_CHANNELS}")
+
+        if(LRE_CHANNEL_COUNT GREATER 10)
+            message(FATAL_ERROR "audio.channels admite hasta 10 canales")
+        endif()
+
+        if(LRE_CHANNEL_COUNT GREATER 0)
+            math(EXPR LRE_CHANNEL_LAST "${LRE_CHANNEL_COUNT} - 1")
+            foreach(LRE_CHANNEL_INDEX RANGE 0 ${LRE_CHANNEL_LAST})
+                string(JSON LRE_CHANNEL_NAME MEMBER
+                    "${LRE_CHANNELS}" ${LRE_CHANNEL_INDEX})
+
+                if(NOT LRE_CHANNEL_NAME MATCHES "^[A-Za-z_][A-Za-z0-9_]*$"
+                    OR LRE_CHANNEL_NAME STREQUAL "Master")
+                    message(FATAL_ERROR "Canal inválido o reservado: '${LRE_CHANNEL_NAME}'")
+                endif()
+
+                string(JSON LRE_SLOT_TYPE TYPE
+                    "${LRE_CHANNELS}" "${LRE_CHANNEL_NAME}")
+                string(JSON LRE_SLOT GET
+                    "${LRE_CHANNELS}" "${LRE_CHANNEL_NAME}")
+
+                if(NOT LRE_SLOT_TYPE STREQUAL "NUMBER"
+                    OR NOT LRE_SLOT MATCHES "^[0-9]$")
+                    message(FATAL_ERROR
+                        "El canal '${LRE_CHANNEL_NAME}' requiere un slot entre 0 y 9")
+                endif()
+
+                if(LRE_SLOT IN_LIST LRE_USED_AUDIO_SLOTS)
+                    message(FATAL_ERROR "Slot de audio repetido: ${LRE_SLOT}")
+                endif()
+
+                list(APPEND LRE_USED_AUDIO_SLOTS "${LRE_SLOT}")
+                string(APPEND LRE_AUDIO_CHANNELS_CPP
+                    "        configuration.audio.channelNames[${LRE_SLOT}] = \"${LRE_CHANNEL_NAME}\";\n")
+            endforeach()
+        endif()
+    endif()
+endif()
+
 function(lre_cpp_escape OUTPUT_VARIABLE INPUT_VALUE)
     string(
         REPLACE "\\"
@@ -613,8 +673,13 @@ list(
     REGEX "/\\.DS_Store$"
 )
 
+set(LRE_PROJECT_MANIFEST_PUBLISH_SCRIPT
+    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/publish_asset_manifests.cmake"
+)
+
 set(LRE_PROJECT_ASSET_DEPENDENCIES
     ${LRE_PROJECT_DATA_INPUTS}
+    "${LRE_PROJECT_MANIFEST_PUBLISH_SCRIPT}"
     "${LRE_PROJECT_REFLECTION_STAMP}"
     LYNX_RE_FILE_BINARIZER
     LYNX_RE_SCENE_BINARIZER
@@ -712,6 +777,12 @@ add_custom_command(
         "${CMAKE_COMMAND}" -E copy_directory
         "${LRE_PROJECT_ASSET_WORK_DIR}/.lynx_bin_data/manifests"
         "${LRE_PROJECT_BINARY_ASSET_DIR}/manifests"
+
+    COMMAND
+        "${CMAKE_COMMAND}"
+        "-DLRE_WORK_MANIFEST_DIR=${LRE_PROJECT_ASSET_WORK_DIR}/project_data/manifests"
+        "-DLRE_SOURCE_MANIFEST_DIR=${CMAKE_CURRENT_SOURCE_DIR}/project_data/manifests"
+        -P "${LRE_PROJECT_MANIFEST_PUBLISH_SCRIPT}"
 
     COMMAND
         "${CMAKE_COMMAND}" -E touch

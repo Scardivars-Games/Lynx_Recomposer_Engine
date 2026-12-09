@@ -42,6 +42,7 @@ namespace game::generated {
         
         configuration.ecs.initialEntityCapacity = @LRE_INITIAL_ENTITY_CAPACITY@u;
         @LRE_CUSTOM_TAG_CPP@
+        @LRE_AUDIO_CHANNELS_CPP@
 
         configuration.predefinedAssets.errorShader = @LRE_ID_ERROR_SHADER@u;
         configuration.predefinedAssets.errorMaterial = @LRE_ID_ERROR_MATERIAL@u;

@@ -40,6 +40,21 @@ set(LRE_TOOL_TARGET
 
 foreach(LRE_TOOL IN LISTS LRE_TOOL_TARGET)
     target_link_libraries(${LRE_TOOL} PRIVATE lre_tools_common)
+    set_target_properties(${LRE_TOOL} PROPERTIES
+        INTERPROCEDURAL_OPTIMIZATION OFF
+        INTERPROCEDURAL_OPTIMIZATION_DEBUG OFF
+        INTERPROCEDURAL_OPTIMIZATION_RELEASE OFF
+        INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO OFF
+        INTERPROCEDURAL_OPTIMIZATION_MINSIZEREL OFF
+    )
+    if(MSVC)
+        target_compile_options(${LRE_TOOL} PRIVATE /Od /fp:strict /GL- /UNDEBUG)
+    else()
+        target_compile_options(${LRE_TOOL} PRIVATE
+            -O0 -fno-fast-math -ffp-contract=off -fno-lto -UNDEBUG
+        )
+        target_link_options(${LRE_TOOL} PRIVATE -fno-lto)
+    endif()
 endforeach()
 
 #Assimp
@@ -62,9 +77,76 @@ else()
         set(ASSIMP_BUILD_ZLIB ON CACHE BOOL "" FORCE)
     endif()
 
+    set(ASSIMP_WARNINGS_AS_ERRORS OFF CACHE BOOL "Treat Assimp warnings as errors" FORCE)
     add_subdirectory(external/assimp)
     set(LRE_ASSIMP_TARGET assimp)
 endif()
+
+option(LRE_TOOLS_USE_BUNDLED_FFMPEG "Build FFmpeg from the pinned submodule" OFF)
+if(NOT LRE_TOOLS_USE_BUNDLED_FFMPEG)
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(LRE_FFMPEG QUIET IMPORTED_TARGETS libavformat libavcodec libswresample libavutil)
+    endif()
+endif()
+
+if(TARGET PkgConfig::LRE_FFMPEG AND NOT LRE_TOOLS_USE_BUNDLED_FFMPEG)
+    target_link_libraries(LYNX_RE_FILE_BINARIZER PRIVATE PkgConfig::LRE_FFMPEG)
+else()
+    include(ExternalProject)
+    find_program(LRE_FFMPEG_MAKE NAMES gmake make REQUIRED)
+
+    set(ffmpeg_src "${CMAKE_CURRENT_SOURCE_DIR}/external/ffmpeg")
+    set(ffmpeg_prefix "${CMAKE_CURRENT_BINARY_DIR}/ffmpeg-native/install")
+
+    if(NOT EXISTS "${ffmpeg_src}/configure")
+        message(FATAL_ERROR "Falta FFmpeg. Ejecuta git submodule update --init --recursive")
+    endif()
+
+    set(ffmpeg_host_flags)
+    if(APPLE AND CMAKE_OSX_DEPLOYMENT_TARGET)
+        list(APPEND ffmpeg_host_flags "--extra-cflags=-mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}" "--extra-ldflags=-mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+    endif()
+
+    if(APPLE AND CMAKE_OSX_SYSROOT)
+        list(APPEND ffmpeg_host_flags
+            "--sysroot=${CMAKE_OSX_SYSROOT}"
+            "--host-cflags=-isysroot ${CMAKE_OSX_SYSROOT}"
+            "--host-ldflags=-isysroot ${CMAKE_OSX_SYSROOT}"
+        )
+    endif()
+
+    set(ffmpeg_archives)
+    foreach(component IN ITEMS avformat avcodec swresample avutil)
+        list(APPEND ffmpeg_archives "${ffmpeg_prefix}/lib/lib${component}.a")        
+    endforeach()
+
+    ExternalProject_Add(lre_ffmpeg_native 
+        SOURCE_DIR "${ffmpeg_src}"
+        BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/ffmpeg-native/build"
+        CONFIGURE_COMMAND
+            <SOURCE_DIR>/configure
+            "--prefix=${ffmpeg_prefix}"
+            "--libdir=${ffmpeg_prefix}/lib"
+            "--cc=${CMAKE_C_COMPILER}"
+            ${ffmpeg_host_flags}
+            --disable-autodetect --disable-programs --disable-doc
+            --disable-network --disable-shared --enable-static
+            --disable-everything --disable-avdevice --disable-avfilter
+            --disable-swscale --enable-protocol=file --enable-demuxer=mp3,wav,aiff,flac
+            "--enable-decoder=mp3,flac,pcm_*" --enable-parser=mpegaudio,flac
+        BUILD_COMMAND "${LRE_FFMPEG_MAKE}"
+        BUILD_JOB_SERVER_AWARE TRUE
+        INSTALL_COMMAND "${LRE_FFMPEG_MAKE}" install
+        INSTALL_JOB_SERVER_AWARE TRUE
+        INSTALL_BYPRODUCTS ${ffmpeg_archives}
+    )
+
+    add_dependencies(LYNX_RE_FILE_BINARIZER lre_ffmpeg_native)
+    target_include_directories(LYNX_RE_FILE_BINARIZER PRIVATE "${ffmpeg_prefix}/include")
+    target_link_libraries(LYNX_RE_FILE_BINARIZER PRIVATE ${ffmpeg_archives})
+endif()
+    
 
 target_link_libraries(LYNX_RE_FILE_BINARIZER PRIVATE ${LRE_ASSIMP_TARGET})
 

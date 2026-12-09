@@ -40,7 +40,7 @@ namespace lynx::resources::mesh {
                 lynx::binary::headers::LynxMeshHeader meshHeader{};
                 readMesh.read(reinterpret_cast<char*>(&meshHeader), sizeof(meshHeader));
 
-                if(std::string(meshHeader.magicNumber) != "HSEM_NELI")
+                if(std::string(meshHeader.magicNumber) != "HSEM_XNYL")
                     LYNX_ERROR_P(DEBUG_PREFIX, "La cabezera del mesh ubicado en %s no es compatible con este programa", loadPath.c_str());
 
                 MeshData mesh{};

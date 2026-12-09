@@ -492,7 +492,7 @@ void dataBinarization(
 
     std::ofstream outFile(savePath, std::ios::binary);
     lynx::binary::headers::LynxSceneHeader header{};
-    strncpy(header.magicNumber, "ENECS_NELI", sizeof(header.magicNumber) - 1);
+    strncpy(header.magicNumber, "ENECS_XNYL", sizeof(header.magicNumber) - 1);
     header.version = 1;
     header.totalEntities = aliveEntities.size();
     header.totalComponentTypes = componentBuffers.size();
@@ -654,7 +654,7 @@ void binarizeScene(fs::path projectDataFolder, const lynx::ecs::CustomTagNames& 
     if (!fs::exists(manifestBinaryPath.parent_path())) fs::create_directories(manifestBinaryPath.parent_path());
 
     lynx::binary::headers::LynxManifestHeader manifestHeader{};
-    strncpy(manifestHeader.magicNumber, "TSEFINAM_NELI", sizeof(manifestHeader.magicNumber) - 1);
+    strncpy(manifestHeader.magicNumber, "TSEFINAM_XNYL", sizeof(manifestHeader.magicNumber) - 1);
     manifestHeader.version = 1;
     manifestHeader.totalOfNamesToID = manifestData[SCENE_MANIFEST_LIST].size();
     

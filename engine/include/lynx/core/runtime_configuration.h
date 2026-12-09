@@ -5,6 +5,7 @@
 #include <limits>
 #include <lynx/core/bitflags.h>
 #include <lynx/ecs/tag_names.h>
+#include <lynx/audio/audio_channel_names.h>
 
 namespace lynx::resources {
     using AssetID = std::uint32_t;
@@ -37,6 +38,10 @@ namespace lynx::core {
         lynx::ecs::CustomTagNames customTagNames{};
     };
 
+    struct AudioOptions {
+        lynx::audio::AudioChannelNames channelNames{};
+    };
+
     using namespace resources;
     struct PredefinedAssetsID {
         AssetID errorShader = InvalidAssetID;
@@ -55,6 +60,7 @@ namespace lynx::core {
         GraphicsOptions graphics;
         PhysicsOptions physics;
         ECSOptions ecs;
+        AudioOptions audio;
         PredefinedAssetsID predefinedAssets;
     };
 }

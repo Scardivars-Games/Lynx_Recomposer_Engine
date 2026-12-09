@@ -84,13 +84,6 @@ if(LYNX_OPTIMIZED_BUILD_FLAGS)
             "$<$<AND:${LRE_OPTIMIZED_BUILD_CONFIG},$<CXX_COMPILER_ID:Clang,AppleClang>>:-fstrict-vtable-pointers>"
         )
 
-        if(NOT LRE_ENGINE_STATIC)
-            target_compile_options(lre_build_config INTERFACE
-                "$<$<AND:${LRE_OPTIMIZED_BUILD_CONFIG},$<CXX_COMPILER_ID:Clang,AppleClang>>:-flto=thin>"
-                "$<$<AND:${LRE_OPTIMIZED_BUILD_CONFIG},$<CXX_COMPILER_ID:GNU>>:-flto=auto>"
-            )
-        endif()
-
         if(CMAKE_SYSTEM_NAME MATCHES "iOS|tvOS" AND NOT PLATFORM STREQUAL "SIMULATOR")
             target_compile_options(lre_build_config INTERFACE
                 "$<${LRE_OPTIMIZED_BUILD_CONFIG}:-mcpu=apple-a13>"
@@ -136,11 +129,6 @@ if(LYNX_OPTIMIZED_BUILD_FLAGS)
     target_compile_definitions(lre_build_config INTERFACE
         "$<${LRE_OPTIMIZED_BUILD_CONFIG}:NDEBUG>"
     )
-
-    if(NOT LRE_ENGINE_STATIC)
-        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
-        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO ON)
-    endif()
 
     message(STATUS
         "LYNX_OPTIMIZED_BUILD_FLAGS habilitado para Release y RelWithDebInfo"
@@ -207,6 +195,10 @@ if(APPLE)
         SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/Platform/apple/input/input_vibration.mm"
         APPEND PROPERTY COMPILE_OPTIONS "-fobjc-arc"
     )
+        set_property(
+        SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/Platform/apple/audio/audio_native_apple.mm"
+        APPEND PROPERTY COMPILE_OPTIONS "-fobjc-arc"
+    )
 elseif(LINUX)
     file(GLOB_RECURSE LRE_LINUX_SOURCES CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/src/Platform/linux/*.cpp"
@@ -221,6 +213,11 @@ elseif(LINUX)
         "${CMAKE_CURRENT_SOURCE_DIR}/src/Platform/linux"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/Renderer/Vulkan"
     )
+endif()
+
+#Fallback en caso de un sistema no estar soportado aun en una plataforma. De momento es el sonido.
+if(NOT APPLE)
+    list(APPEND LRE_PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/Platform/fallbacks/audio_native_unavailable.cpp")
 endif()
 
 # Creación o importación de la biblioteca del engine
@@ -253,6 +250,13 @@ endif()
 add_library(Lynx::Engine ALIAS lre_engine)
 
 if(NOT LRE_ENGINE_XCFRAMEWORK)
+    if(LYNX_OPTIMIZED_BUILD_FLAGS AND NOT LRE_ENGINE_STATIC)
+        set_target_properties(lre_engine PROPERTIES
+            INTERPROCEDURAL_OPTIMIZATION_RELEASE ON
+            INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO ON
+        )
+    endif()
+
     set_target_properties(lre_engine PROPERTIES 
         OUTPUT_NAME "LynxRecomposer"
         #VERSION "${PROJECT_VERSION}"
@@ -283,6 +287,7 @@ if(NOT LRE_ENGINE_XCFRAMEWORK)
             "-framework GameController"
             "-framework CoreHaptics"
             "-framework AudioToolbox"
+            "-framework AVFoundation"
         )
 
         if(CMAKE_SYSTEM_NAME STREQUAL "iOS")

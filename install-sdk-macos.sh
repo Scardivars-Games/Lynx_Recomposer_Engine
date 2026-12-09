@@ -3,10 +3,11 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Uso: ./install-sdk.sh [carpeta-de-instalación]
+Uso: ./install-sdk-macos.sh [--debug | --release | --both] [carpeta-base]
 
-Compila e instala el SDK Release optimizado de Lynx Recomposer Engine para macOS.
-Por defecto lo instala en dist/LynxSDK-macos-<arquitectura>-release.
+Compila el SDK de Lynx Recomposer Engine para macOS con una dylib universal
+(arm64 y x86_64). Por defecto genera Debug y usa dist como carpeta base.
+Cada configuración se instala en LynxSDK-macOS-debug o LynxSDK-macOS-release.
 Requiere CMake 4.0 o superior, Xcode y su toolchain de Metal.
 
 Opcional: LRE_SLANG_DIR puede apuntar a una distribución de Slang para
@@ -14,12 +15,26 @@ macOS que contenga bin/slangc y sus bibliotecas.
 EOF
 }
 
-if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
-    usage
-    exit 0
-fi
+configurations=(Debug)
+case "${1:-}" in
+    -h|--help)
+        usage
+        exit 0
+        ;;
+    --debug)
+        shift
+        ;;
+    --release)
+        configurations=(Release)
+        shift
+        ;;
+    --both)
+        configurations=(Debug Release)
+        shift
+        ;;
+esac
 
-if [[ $# -gt 1 || ( $# -eq 1 && -z "$1" ) ]]; then
+if [[ $# -gt 1 || ( $# -eq 1 && ( -z "${1:-}" || "$1" == -* ) ) ]]; then
     usage >&2
     exit 2
 fi
@@ -40,12 +55,9 @@ if ! xcrun --sdk macosx -f metal >/dev/null; then
 fi
 
 repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
-arch="$(uname -m)"
-sdk_name="LynxSDK-macos-${arch}-release"
-build_dir="$repo_dir/build/sdk-macos-${arch}-release"
-install_dir="${1:-$repo_dir/dist/$sdk_name}"
-if [[ "$install_dir" != /* ]]; then
-    install_dir="$PWD/$install_dir"
+install_root="${1:-$repo_dir/dist}"
+if [[ "$install_root" != /* ]]; then
+    install_root="$PWD/$install_root"
 fi
 
 slang_dir="${LRE_SLANG_DIR:-}"
@@ -54,22 +66,35 @@ if [[ -n "$slang_dir" ]] && ! "$slang_dir/bin/slangc" -version >/dev/null; then
     exit 1
 fi
 
-cmake -S "$repo_dir" -B "$build_dir" -G "Unix Makefiles" \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DLYNX_OPTIMIZED_BUILD_FLAGS=ON \
-    -DCMAKE_OSX_ARCHITECTURES="$arch" \
-    -DCMAKE_TOOLCHAIN_FILE="$repo_dir/toolchains/macos.toolchain.cmake" \
-    -DCMAKE_INSTALL_PREFIX="$install_dir" \
-    -DLRE_BUILD_GAME_PROJECT=OFF \
-    -DLRE_BUILD_ENGINE_ASSETS=ON \
-    -DLRE_TOOLS_USE_BUNDLED_ASSIMP=ON
+jobs="$(sysctl -n hw.ncpu)"
+for configuration in "${configurations[@]}"; do
+    case "$configuration" in
+        Debug)  suffix=debug; optimized=OFF ;;
+        Release) suffix=release; optimized=ON ;;
+    esac
+    build_dir="$repo_dir/build/sdk-$suffix"
+    install_dir="$install_root/LynxSDK-macOS-$suffix"
 
-cmake --build "$build_dir" --target lre_workspace --parallel "$(sysctl -n hw.ncpu)"
-cmake --install "$build_dir"
-cmake --install "$build_dir/lre_tools/build" --prefix "$install_dir" --component LynxSDKTools
+    cmake -S "$repo_dir" -B "$build_dir" -G "Unix Makefiles" \
+        -DCMAKE_BUILD_TYPE="$configuration" \
+        -DLYNX_OPTIMIZED_BUILD_FLAGS="$optimized" \
+        -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
+        -DCMAKE_TOOLCHAIN_FILE="$repo_dir/toolchains/macos.toolchain.cmake" \
+        -DCMAKE_INSTALL_PREFIX="$install_dir" \
+        -DLRE_ENGINE_STATIC=OFF \
+        -DLRE_BUILD_GAME_PROJECT=OFF \
+        -DLRE_BUILD_ENGINE_ASSETS=ON \
+        -DLRE_TOOLS_USE_BUNDLED_ASSIMP=ON \
+        -DLRE_TOOLS_USE_BUNDLED_FFMPEG=ON
 
-if [[ -n "$slang_dir" ]]; then
-    cmake -E copy_directory "$slang_dir" "$install_dir/bin/slang"
-fi
+    cmake --build "$build_dir" --target lre_workspace --parallel "$jobs"
+    architectures="$(xcrun lipo -archs "$build_dir/engine/libLynxRecomposer.dylib")"
+    if [[ "$architectures" != "arm64 x86_64" && "$architectures" != "x86_64 arm64" ]]; then
+        printf 'La biblioteca %s debe contener arm64 y x86_64. Arquitecturas: %s\n' \
+            "$configuration" "$architectures" >&2
+        exit 1
+    fi
+    cmake --install "$build_dir"
 
-printf '\nSDK instalado en %s\n' "$install_dir"
+    printf '\nSDK %s instalado en %s\n' "$configuration" "$install_dir"
+done
