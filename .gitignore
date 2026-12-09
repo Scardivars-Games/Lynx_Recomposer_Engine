@@ -17,3 +17,4 @@ cmake-build-release
 project_data/manifests/components.meta_ilenschema
 project_data/manifests/engine_defaults.meta_ilenschema
 project_data/manifests/generated_serializers.inl
+external/lre_modules/external/ffmpeg
