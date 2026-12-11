@@ -131,11 +131,19 @@ namespace lynx::resources::scene {
             std::vector<Entity> m_pendingEntities;
 
             //Precarga de audios
+            struct AudioPreload {
+                lynx::resources::AssetID id;
+                bool streaming;
+                bool loop;
+            };
+
             void GatherAudioPreloads();
-            std::vector<lynx::resources::AssetID> CollectAudioPreloads(
+            std::vector<AudioPreload> CollectAudioPreloads(
                 const std::vector<Entity>& entities);
+            bool AdvanceAudioPreload(const AudioPreload& preload);
             void PreloadAudioClip(lynx::resources::AssetID id);
-            std::vector<lynx::resources::AssetID> m_audioPreloads;
+            void ArmAudioAutoplay(const std::vector<Entity>& entities);
+            std::vector<AudioPreload> m_audioPreloads;
             std::size_t m_audioPreloadsProcessed = 0;
 
             //Escena activa

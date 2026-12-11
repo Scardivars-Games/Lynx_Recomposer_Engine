@@ -11,7 +11,7 @@ void PhysicsAPI::Init(const lynx::EngineContext* context){
     p_runtimeOptions = context->runtimeConfiguration.get();
 
     size_t numThreads = context->p_jobSystem->AvailableThreads();
-    s_threadAccumulators.resize(numThreads + 1);
+    s_threadAccumulators.resize(context->p_jobSystem->ThreadBufferCount());
     
     p_coordinator->registerComponent<components::physics::PhysicsOrder>();
 

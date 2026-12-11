@@ -10,6 +10,7 @@
 #include <cmath>
 #include <optional>
 #include <utility>
+#include "lynx/ecs/types.h"
 
 namespace lynx::engine::api {
     using lynx::audio::AudioChannelSlot;
@@ -156,5 +157,27 @@ namespace lynx::engine::api {
         
         auto& state = audioContext->p_audioState;
         state->masterVolume = volume;
+    }
+
+    void AudioAPI::SetEmitterPitch(Entity entity, float semitones) {
+        if(entity == NULL_ENTITY || !(semitones >= -24.0f && semitones <= 24.0f)) {
+            return;
+        }
+
+        Publish(audioContext, [entity, semitones](EngineContext& ctx) {
+            if(auto* emitter = ctx.p_coordinator->getComponent<AudioEmitterComponent>(entity)) {
+                emitter->pitchSemitones = semitones;
+            }
+        });
+    }
+
+    void AudioAPI::SetEmitterPlaybackRate(Entity entity, float rate) {
+        if(entity == NULL_ENTITY || !(rate >= 0.5f && rate <= 2.0f)) return;
+
+        Publish(audioContext, [entity, rate](EngineContext& ctx) {
+            if(auto* emitter = ctx.p_coordinator->getComponent<AudioEmitterComponent>(entity)) {
+                emitter->playbackRate = rate;
+            }
+        });
     }
 }

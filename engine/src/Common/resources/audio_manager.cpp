@@ -5,6 +5,10 @@
 #include <lynx/audio/audio.h>
 #include <lynx/core/engine_context.h>
 #include <lynx/resources/assets_manager.h>
+#include "lynx/core/filemanager.h"
+#include "lynx/core/runtime_configuration.h"
+#include "lynx/headers/enumerations.h"
+#include "lynx/resources/assets_elements.h"
 
 namespace lynx::resources::audio {
     AudioManager::AudioManager(EngineContext* context) : assetsManager(context->p_assetsManager.get()), 
@@ -45,5 +49,11 @@ namespace lynx::resources::audio {
         std::erase_if(m_audioBufferData, [&](const auto& entry) {
             return !entry.second.retained && !used.contains(entry.first);
         });
+    }
+
+    std::filesystem::path AudioManager::GetStreamPath(AssetID id) const {
+        if(id == InvalidAssetID) return  {};
+        const auto& asset = assetsManager->getAssetElement<AudioAsset>(id);
+        return lynx::core::FileManager::fileRoute(asset.assetPath, enumerations::LYNX_FILE_TYPE_AUDIO);
     }
 }

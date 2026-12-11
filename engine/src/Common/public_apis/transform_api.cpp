@@ -10,7 +10,7 @@ using namespace lynx::ecs::components;
 void TransformAPI::Init(const lynx::EngineContext* context) {
     p_coordinator = context->p_coordinator.get();
     size_t numThreads = context->p_jobSystem->AvailableThreads();
-    s_threadAccumulators.resize(numThreads + 1);
+    s_threadAccumulators.resize(context->p_jobSystem->ThreadBufferCount());
     p_runtimeConfig = context->runtimeConfiguration.get();
     
     p_coordinator->registerComponent<components::TransformOrder>();

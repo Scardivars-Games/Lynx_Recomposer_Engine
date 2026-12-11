@@ -99,9 +99,9 @@ namespace lynx{
         //Inicializando elementos del motor.
         lynx::time::Time::Init();
         engineContext->p_jobSystem = std::make_unique<lynx::job_system::JobSystem>();
-        engineContext->p_jobSystem->Initializate();
+        engineContext->p_jobSystem->Initializate(true);
         engineContext->p_commandDispatcher = std::make_unique<lynx::job_system::CommandBufferDispatcher>();
-        engineContext->p_commandDispatcher->Init(engineContext->p_jobSystem->AvailableThreads(), engineContext->runtimeConfiguration->ecs.initialEntityCapacity);
+        engineContext->p_commandDispatcher->Init(engineContext->p_jobSystem->ThreadBufferCount(), engineContext->runtimeConfiguration->ecs.initialEntityCapacity);
 
         //Inicializando la presentiación del motor.
         application::Application::setApplicationData(metadata, engineContext.get());
@@ -138,7 +138,7 @@ namespace lynx{
         engineContext->p_sceneManager = std::make_unique<lynx::resources::scene::SceneManager>(engineContext.get());
 
         //Sistemas del audio
-        engineContext->p_audioNative = lynx::audio::CreateAudioNative(lynx::ecs::systems::AudioSystem::voiceCount);
+        engineContext->p_audioNative = lynx::audio::CreateAudioNative(lynx::ecs::systems::AudioSystem::voiceCount, *engineContext->p_jobSystem);
         engineContext->p_audioManager = std::make_unique<lynx::resources::audio::AudioManager>(engineContext.get());
         engineContext->p_audioState = std::make_unique<lynx::audio::AudioRuntimeState>();
 

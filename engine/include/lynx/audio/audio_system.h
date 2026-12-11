@@ -37,6 +37,7 @@ namespace lynx::ecs::systems {
                 Entity emitter = NULL_ENTITY;
                 UUID emitterUUID = 0;
                 lynx::resources::AssetID assetID = lynx::resources::InvalidAssetID;
+                bool streaming = false;
             };
 
             bool HasListener() const;
@@ -48,6 +49,7 @@ namespace lynx::ecs::systems {
             void RefreshVoices();
             void CollectUnusedClips();
             void ResolveListener();
+            void ApplyVoiceEffects(std::size_t index, const components::AudioEmitterComponent& emitter);
 
             const lynx::resources::AssetsManager* p_assetManager = nullptr;
             lynx::resources::audio::AudioManager* p_audioManager = nullptr;

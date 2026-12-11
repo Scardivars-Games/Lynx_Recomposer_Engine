@@ -46,10 +46,23 @@ namespace lynx::ecs::systems {
         ResolveListener();
         RefreshVoices();
 
+        const bool listenerReady = p_audioNative && HasListener();
         for(Entity entity: entities) {
-            if(auto* emitter = p_emitterArray->getData(entity)) {
-                ConsumeOrders(entity, *emitter);
-            }
+            auto* emitter = p_emitterArray->getData(entity);
+            if(!emitter) continue;
+
+            ConsumeOrders(entity, *emitter);
+            if(!listenerReady || !emitter->playOnAwakePending) continue;
+
+            const auto* metadata = p_metadataArray->getData(entity);
+            if(!metadata || !metadata->activeStatus) continue;
+
+            emitter->playOnAwakePending = false;
+            StartEmitter(entity, *emitter);
+        }
+
+        if(p_audioNative) {
+            p_audioNative->UpdateStreams();
         }
 
         for(const auto assetID: p_audioState->pendingReleases) {
@@ -85,9 +98,11 @@ namespace lynx::ecs::systems {
         for(const auto& order: orders) {
             switch (order.type) {
                 case AudioOrderType::Play:
+                    emitter.playOnAwakePending = false;
                     StartEmitter(entity, emitter);
                     break;
                 case AudioOrderType::Stop:
+                    emitter.playOnAwakePending = false;
                     StopEmitter(entity);
                     break;
                 case AudioOrderType::SetClip:
@@ -108,29 +123,50 @@ namespace lynx::ecs::systems {
     }
 
     void AudioSystem::StartEmitter(Entity entity, const AudioEmitterComponent& emitter) {
-        if(!p_audioNative || !HasListener() || !IsAudioChannelConfigured(emitter.channel, *p_channelNames)) {
+        if(!p_audioNative || !HasListener() ||
+        !IsAudioChannelConfigured(emitter.channel, *p_channelNames)) {
             return;
-        } 
+        }
 
         const auto* metadata = p_metadataArray->getData(entity);
         if(!metadata || !metadata->activeStatus) return;
 
-        const auto clip = p_audioManager->getAudioHandler(emitter.assetID).lock();
-        if(!clip) return;
+        std::filesystem::path path;
+        lynx::audio::AudioNativeClipPtr clip;
 
-        std::size_t index = nextVoice;
-        for(std::size_t offset = 0; offset < voices.size(); offset++) {
+        if(emitter.streamClip) {
+            path = p_audioManager->GetStreamPath(emitter.assetID);
+            if(path.empty()) return;
+            StopEmitter(entity);
+        } else {
+            clip = p_audioManager->getAudioHandler(emitter.assetID).lock();
+            if(!clip) return;
+        }
+
+        std::size_t index = voices.size();
+        for(std::size_t offset = 0; offset < voices.size(); ++offset) {
             const auto candidate = (nextVoice + offset) % voices.size();
             if(voices[candidate].emitter == NULL_ENTITY) {
                 index = candidate;
                 break;
             }
+            if(index == voices.size() && !voices[candidate].streaming) {
+                index = candidate;
+            }
         }
+        if(index == voices.size()) return;
 
         StopVoice(index);
-        if(!p_audioNative->StartVoice(index, clip, GainFor(emitter)))  return;
+        ApplyVoiceEffects(index, emitter);
 
-        voices[index] = {entity, metadata->uuid, emitter.assetID};
+        const float gain = GainFor(emitter);
+        const bool started = emitter.streamClip
+            ? p_audioNative->StartStream(index, std::move(path), emitter.loop, gain)
+            : p_audioNative->StartVoice(index, clip, gain);
+
+        if(!started) return;
+
+        voices[index] = {entity, metadata->uuid, emitter.assetID, emitter.streamClip};
         nextVoice = (index + 1) % voices.size();
     }
 
@@ -186,7 +222,15 @@ namespace lynx::ecs::systems {
             }
 
             p_audioNative->SetVoiceGain(i, GainFor(*emitter));
+            ApplyVoiceEffects(i, *emitter);
         }
+    }
+
+    void AudioSystem::ApplyVoiceEffects(std::size_t index, const AudioEmitterComponent& emitter) {
+        const float pitch = emitter.pitchSemitones;
+        const float rate = emitter.playbackRate;
+
+        p_audioNative->SetVoiceEffects(index, pitch >= -24.0f && pitch <= 24.0f ? pitch : 0.0f, rate >= 0.5f && rate < 2.0f ? rate : 1.0f);
     }
 
     void AudioSystem::CollectUnusedClips() {

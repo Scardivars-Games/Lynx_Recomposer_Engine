@@ -190,6 +190,7 @@ Nota: Roadmap generado con IA, por lo que puede ser que algunas cosas no tengan 
 - Crear buses `Master`, `Music`, `SFX` y `UI`.
 - Procesar archivos mediante `ilen-modules`.
 - Hacer streaming de música y cargar SFX cortos en memoria.
+- Añadir música interactiva con controles por región. Permitir definir fragmentos de una misma pista que se repiten y marcar puntos de salida. El código del juego podrá cambiar parámetros que soliciten un salto a otra sección o el final de la reproducción. El salto se ejecutará al alcanzar el punto de salida configurado, y la regla de finalización podrá activarse al alcanzar un valor definido por el juego.
 
 **Escena de prueba:** `AudioTest`
 

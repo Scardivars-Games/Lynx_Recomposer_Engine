@@ -2,6 +2,11 @@
 
 #include <cstddef>
 #include <memory>
+#include <filesystem>
+
+namespace lynx::job_system {
+    class JobSystem;
+}
 
 namespace lynx::audio {
     struct LynxAudio;
@@ -22,7 +27,11 @@ namespace lynx::audio {
             virtual void StopVoice(std::size_t index) = 0;
             virtual void SetVoiceGain(std::size_t index, float gain) = 0;
             virtual bool IsVoicePlaying(std::size_t index) const = 0;
+            virtual bool StartStream(std::size_t index, std::filesystem::path path, bool loop, float gain) = 0;
+            virtual void UpdateStreams() = 0;
+            virtual void SetVoiceEffects(std::size_t index, float semitones, float rate) = 0;
+            virtual bool PrepareStream(const std::filesystem::path& path, bool loop) = 0;
     };
 
-    std::unique_ptr<IAudioNative> CreateAudioNative(std::size_t voiceCount);
+    std::unique_ptr<IAudioNative> CreateAudioNative(std::size_t voiceCount, lynx::job_system::JobSystem& jobs);
 }

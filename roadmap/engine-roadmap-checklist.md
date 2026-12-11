@@ -37,6 +37,7 @@
 - [ ] **Renderizado de Texto y UI:** Generar atlas de fuentes desde `ilen-modules` e implementar *hit testing* en botones para navegación táctil/gamepad.
 - [ ] **Backend de Audio Nativo:** Conectar el `IAudioDevice` con las APIs de Apple para manejar streaming de música, cargar SFX cortos en memoria y gestionar el ciclo de interrupciones del OS.
 - [ ] **Audio Routing:** Crear buses independientes (`Master`, `Music`, `SFX`, `UI`) con soporte para pitch, loop y control de volumen.
+- [ ] **Música interactiva:** Definir regiones en bucle y puntos de salida dentro de una pista. Permitir que parámetros del juego programen saltos a otras regiones en esos puntos o indiquen cuándo terminar la reproducción.
 - [ ] **Pipeline HDR:** Convertir el framebuffer principal a formato de alto rango dinámico para soportar intensidades emisivas mayores a 1.0.
 - [ ] **Pass de Bloom:** Implementar la cadena de post-procesado (extracción de luminancia > *downsample* > *blur* > *upsample* > composición final), asegurando que la UI se dibuje por encima de este efecto.
 

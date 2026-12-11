@@ -14,6 +14,16 @@ namespace lynx::ecs::components {
         LYNX_PROPERTY uint32_t channel = lynx::audio::masterAudioChannel;
         LYNX_PROPERTY float volume = 1.0f;
         LYNX_PROPERTY bool preloadClip = false;
+        LYNX_PROPERTY bool playOnAwake = false;
+        bool playOnAwakePending = false;
+
+        //Variables para permitir streaming
+        LYNX_PROPERTY bool streamClip = false;
+        LYNX_PROPERTY bool loop = false;
+
+        //Efectos
+        LYNX_PROPERTY float pitchSemitones = 0.0f;
+        LYNX_PROPERTY float playbackRate = 1.0f;
     };
 
     LYNX_COMPONENT

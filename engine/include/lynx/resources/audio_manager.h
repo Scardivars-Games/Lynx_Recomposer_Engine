@@ -3,6 +3,7 @@
 #include <memory>
 #include <unordered_map>
 #include <unordered_set>
+#include <filesystem>
 
 #include <lynx/audio/audio_native.h>
 #include <lynx/core/runtime_configuration.h>
@@ -24,7 +25,7 @@ namespace lynx::resources::audio {
             void RetainClip(AssetID id);
             void ReleaseRetainedClip(AssetID id);
             void CollectUnusedClips(const std::unordered_set<AssetID>& used);
-
+            std::filesystem::path GetStreamPath(AssetID id) const;
         private:
             struct Clip {
                 lynx::audio::AudioNativeClipPtr buffer;

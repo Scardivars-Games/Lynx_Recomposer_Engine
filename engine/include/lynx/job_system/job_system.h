@@ -2,13 +2,17 @@
 #pragma once
 #include <atomic>
 #include <condition_variable>
+#include <exception>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <queue>
 #include <utility>
 #include <future>
 #include <vector>
+#include <stdexcept>
+#include <type_traits>
 #include <lynx/headers/lynx_logs.h>
 #include <lynx/core/thread_context.h>
 
@@ -31,160 +35,189 @@ struct JobGroup {
 };
 
 class JobSystem final {
-public:
-    // Inicializa el job system.
-    void Initializate() {
-        lynx::core::threading::g_MainThreadId = std::this_thread::get_id();
-        lynx::core::threading::t_IsMainThread = true;
-        lynx::core::threading::t_ThreadIndex = 0;
+    public:
+        void Initializate(bool enableStreaming = false) {
+            using namespace lynx::core::threading;
+
+            g_MainThreadId = std::this_thread::get_id();
+            t_IsMainThread = true;
+            t_ThreadIndex = 0;
+
 #if LYNX_SINGLECORE_TEST
-        const uint num_threads = 1;
+            const unsigned normalCount = 1;
 #else
-        const uint hw = std::thread::hardware_concurrency();
-        const uint num_threads = (hw > 1) ? hw - 1 : 1;
+            const unsigned hardwareCount = std::thread::hardware_concurrency();
+            const unsigned normalCount = hardwareCount > 1 ? hardwareCount - 1 : 1;
 #endif
-        workThreads.reserve(num_threads);
-        for (uint i = 0; i < num_threads; i++) {
-            workThreads.emplace_back([this, i] {
-                lynx::core::threading::t_ThreadIndex = static_cast<size_t>(i); 
-                lynx::core::threading::t_IsMainThread = false;
-                WorkLoop(); 
-            });
-        }
-    }
 
-    // Detiene todos los hilos y el JobSystem (debe llamarse solo al cerrar el motor).
-    void StopJobSystem() {
-        shouldStop = true;
-        condition.notify_all();
-        for (auto& thread : workThreads) {
-            if (thread.joinable())
-                thread.join();
-        }
-    }
+            hasStreamingWorker = enableStreaming;
+            workThreads.reserve(normalCount);
 
-    // SubmitJob para sistemas ECS — sin future, sin heap alloc extra.
-    // Usar cuando solo necesitas saber que el batch terminó (la mayoría de casos).
-    void SubmitJob(Job job, JobGroup* group = nullptr) {
-        if(!job){
-            LYNX_WARNING_P(DEBUG_PREFIX, "Se encolo una tarea vacia. Favor de revisar la razón de porque sucedio esto");
-            return;
-        }
-
-        bool needsNotify = false;
-
-        if (group)
-        {
-            group->pendingJobs.fetch_add(1, std::memory_order_relaxed);
-
-            Job wrappedJob = [job = std::move(job), group]() {
-                job();
-                group->pendingJobs.fetch_sub(1, std::memory_order_release);
-            };
-            {
-                std::unique_lock<std::mutex> lock(queueMutex);
-                if (shouldStop)
-                    throw std::runtime_error("enqueuing on stopped JobSystem");
-                needsNotify = jobQueue.empty();
-                jobQueue.push(std::move(wrappedJob));
-            }
-        }else {
-            {
-                std::unique_lock<std::mutex> lock(queueMutex);
-                if (shouldStop) throw std::runtime_error("stopped");
-                needsNotify = jobQueue.empty();
-                jobQueue.push(std::move(job));
-            }
-        }
-        if(needsNotify) condition.notify_one();
-    }
-
-    // SubmitJob con future — conservar para jobs que necesitan retornar un valor.
-    template<class F, class... Args>
-    auto SubmitJobWithResult(F&& f, Args&&... args) -> std::future<decltype(f(args...))> {
-        using return_type = decltype(f(args...));
-
-        auto task = std::make_shared<std::packaged_task<return_type()>>(
-            [f = std::forward<F>(f),
-             ...args = std::forward<Args>(args)]() mutable {
-                return f(std::forward<Args>(args)...);
-            }
-        );
-
-        std::future<return_type> res = task->get_future();
-        {
-            std::unique_lock<std::mutex> lock(queueMutex);
-            if (shouldStop)
-                throw std::runtime_error("enqueuing on stopped JobSystem");
-            jobQueue.push([task] { (*task)(); });
-        }
-        condition.notify_one();
-        return res;
-    }
-
-    size_t AvailableThreads() const {
-        return workThreads.size();
-    }
-
-private:
-    std::vector<std::thread>   workThreads;
-    std::queue<Job>            jobQueue;
-    std::mutex                 queueMutex;
-    std::condition_variable    condition;
-    std::atomic<bool>          shouldStop = false;
-
-    const static inline char* DEBUG_PREFIX = "JOB_SYSTEM";
-
-    static constexpr int SPIN_COUNT = 0;
-
-    void WorkLoop() {
-        while (!shouldStop) {
-            Job job;
-
-            //Fase 1 con un ciclo activo
-            bool found = false;
-            for(int i = 0; i < SPIN_COUNT && !shouldStop; i++){
-                {
-                    std::unique_lock<std::mutex> lock(queueMutex);
-
-                    if(!jobQueue.empty()){
-                        job = std::move(jobQueue.front());
-                        jobQueue.pop();
-                        found = true;
-                        break;
-                    }
-                }
-                std::this_thread::yield();
-            }
-
-            if(found) {
-                if(!job){
-                    LYNX_ERROR_P(DEBUG_PREFIX, "Llego una tarea vacia hasta el Loop Principal de los workers. Se perdio una referencia al encolar. Revisar.");
-                    continue;
-                }
-                job();
-                continue;
-            }
-
-            //Fase 2, con un Sleep real.
-            {
-                std::unique_lock<std::mutex> lock(queueMutex);
-                condition.wait(lock, [this] {
-                    return !jobQueue.empty() || shouldStop;
+            for(unsigned i = 0; i < normalCount; i++) {
+                workThreads.emplace_back([this, i] {
+                    SetWorkerIndex(i + 1);
+                    WorkLoop(false);
                 });
-                if (jobQueue.empty() && shouldStop)
-                    return;
-                job = std::move(jobQueue.front());
-                jobQueue.pop();
             }
 
-            if(!job){
-                LYNX_ERROR_P(DEBUG_PREFIX, "Llego una tarea vacia hasta el Loop Principal de los workers. Se perdio una referencia al encolar. Revisar.");
-                continue;
+            if(hasStreamingWorker) {
+                streamingThread = std::thread([this, normalCount] {
+                    SetWorkerIndex(normalCount + 1);
+                    WorkLoop(true);
+                });
             }
-            job();
         }
-    }
+
+        void StopJobSystem() {
+            {
+                std::lock_guard lock(queueMutex);
+                shouldStop = true;
+            }
+
+            normalCondition.notify_all();
+            streamingCondition.notify_all();
+
+            for(auto& thread: workThreads) {
+                if(thread.joinable()) thread.join();
+            }
+            if(streamingThread.joinable()) streamingThread.join();
+        }
+
+        void SubmitJob(Job job, JobGroup* group = nullptr) {
+            if(!job) return;
+
+            if(group) {
+                job = [work = std::move(job), group] {
+                    struct Completion {
+                        JobGroup* group;
+                        
+                        ~Completion() {
+                            group->pendingJobs.fetch_sub(1, std::memory_order_release);
+                        }
+                    }
+                    completion{group};
+                    work();
+                };
+            }
+
+            {
+                std::lock_guard lock(queueMutex);
+                if(shouldStop) {
+                    throw std::runtime_error("Jobsystem detenido");
+                }
+
+                jobQueue.push(std::move(job));
+                if(group) {
+                    group->pendingJobs.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+
+            normalCondition.notify_one();
+        }
+
+        template<class F, class... Args>
+        auto SubmitJobWithResult(F&& f, Args&&... args) {
+            using Result = std::invoke_result_t<F, Args...>;
+
+            auto task = std::make_shared<std::packaged_task<Result()>>([fn = std::forward<F>(f),
+            ...values = std::forward<Args>(args)]() mutable -> Result {
+                return std::invoke(std::forward<F>(fn), std::forward<Args>(values)...);
+            });
+            auto result = task->get_future();
+            SubmitJob([task] { (*task)(); });
+            return result;
+        }
+
+        template<class F>
+        auto SubmitStreamingJob(F&& function) {
+            using Result = std::invoke_result_t<F>;
+            auto task = std::make_shared<std::packaged_task<Result()>>(std::forward<F>(function));
+            auto result = task->get_future();
+
+            SubmitToStreamingWorker([task]{ (*task)(); }, true);
+            return result;
+        }
+
+        void SubmitShortJob(Job job) {
+            SubmitToStreamingWorker(std::move(job), false);
+        }
+
+        std::size_t AvailableThreads() const {
+            return workThreads.size();
+        }
+
+        std::size_t ThreadBufferCount() const {
+            return 1 + workThreads.size() + (hasStreamingWorker ? 1 : 0);
+        }
+        
+    private:
+        static void SetWorkerIndex(std::size_t index) {
+            using namespace lynx::core::threading;
+            t_ThreadIndex = index;
+            t_IsMainThread = false;
+        }
+
+        void SubmitToStreamingWorker(Job job, bool streaming) {
+            if(!job) return;
+
+            if(!hasStreamingWorker) {
+                SubmitJob(std::move(job));
+                return;
+            }
+
+            {
+                std::lock_guard lock(queueMutex);
+                if(shouldStop) {
+                    throw std::runtime_error("JobSystem detenido");
+                }
+
+                auto& queue = streaming ? streamingQueue : shortQueue;
+                queue.push(std::move(job));
+            }
+            streamingCondition.notify_one();
+        }
+
+        void WorkLoop(bool streamingWorker) {
+            auto& condition = streamingWorker ? streamingCondition : normalCondition;
+            auto& primary = streamingWorker ? streamingQueue : jobQueue;
+
+            for(;;) {
+                Job job;
+                {
+                    std::unique_lock lock(queueMutex);
+                    condition.wait(lock, [&] {
+                        return shouldStop || !primary.empty() || (streamingWorker && !shortQueue.empty());
+                    });
+
+                    if(primary.empty() && (!streamingWorker || shortQueue.empty())) {
+                        return;
+                    }
+
+                    auto& queue = primary.empty() ? shortQueue : primary;
+                    job = std::move(queue.front());
+                    queue.pop();
+                }
+
+                try {
+                    job();
+                } catch(const std::exception& error) {
+                    LYNX_ERROR_P("JOB_SYSTEM", "%s", error.what());
+                }catch(...) {
+                    LYNX_ERROR_P("JOB_SYSTEM", "Excepcion desconocida en un trabajo");
+                }
+            }
+        }
+
+        std::vector<std::thread> workThreads;
+        std::thread streamingThread;
+        std::queue<Job> jobQueue;
+        std::queue<Job> streamingQueue;
+        std::queue<Job> shortQueue;
+        std::mutex queueMutex;
+        std::condition_variable normalCondition;
+        std::condition_variable streamingCondition;
+        bool hasStreamingWorker = false;
+        bool shouldStop = false;
 };
 
 } // namespace lynx::job_system

@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <thread>
 #include <stdexcept>
+#include <set>
+#include <tuple>
 #include <unordered_set>
 #include <lynx/core/application.h>
 #include <utility>
@@ -236,8 +238,8 @@ void SceneManager::Update(float dt) {
     }
 
     if(m_currentAsyncOp->phase == AsyncLoadingPhase::WaitingForSystems) {
-        if(m_audioPreloadsProcessed < m_audioPreloads.size()) {
-            PreloadAudioClip(m_audioPreloads[m_audioPreloadsProcessed]);
+        if(m_audioPreloadsProcessed < m_audioPreloads.size() &&
+           AdvanceAudioPreload(m_audioPreloads[m_audioPreloadsProcessed])) {
             ++m_audioPreloadsProcessed;
         }
 
@@ -263,6 +265,7 @@ void SceneManager::Update(float dt) {
 
     if(m_currentAsyncOp->phase == AsyncLoadingPhase::PendingActivation) {
         if(m_currentAsyncOp->allowSceneActivation) {
+            ArmAudioAutoplay(m_pendingEntities);
             {
                 std::lock_guard<std::mutex> lock(m_mutex);
                 auto& sceneList = m_loadedScenes[m_loadingSceneID];
@@ -344,9 +347,10 @@ std::vector<Entity> SceneManager::LoadPrefab(const std::string& name) {
         activeSceneList.insert(activeSceneList.end(), instancedEntities.begin(), instancedEntities.end());
     }
 
-    for(const auto id : CollectAudioPreloads(instancedEntities)) {
-        PreloadAudioClip(id);
+    for(const auto& preload : CollectAudioPreloads(instancedEntities)) {
+        (void)AdvanceAudioPreload(preload);
     }
+    ArmAudioAutoplay(instancedEntities);
     return instancedEntities;
 }
 
@@ -403,7 +407,7 @@ void SceneManager::GatherAudioPreloads() {
     m_audioPreloadsProcessed = 0;
 }
 
-std::vector<lynx::resources::AssetID> SceneManager::CollectAudioPreloads(
+std::vector<SceneManager::AudioPreload> SceneManager::CollectAudioPreloads(
     const std::vector<Entity>& entities
 ) {
     if(!p_context->p_audioManager || entities.empty()) return {};
@@ -411,20 +415,61 @@ std::vector<lynx::resources::AssetID> SceneManager::CollectAudioPreloads(
     auto* emitters = p_context->p_coordinator->getComponentArray<lynx::ecs::components::AudioEmitterComponent>();
     if(!emitters) return {};
 
-    std::vector<lynx::resources::AssetID> clips;
-    std::unordered_set<lynx::resources::AssetID> uniqueClips;
+    std::vector<AudioPreload> preloads;
+    std::set<std::tuple<lynx::resources::AssetID, bool, bool>> seen;
     for(const Entity entity : entities) {
         const auto* emitter = emitters->getData(entity);
         if(!emitter || !emitter->preloadClip || emitter->assetID == lynx::resources::InvalidAssetID) {
             continue;
         }
 
-        if(uniqueClips.insert(emitter->assetID).second) {
-            clips.push_back(emitter->assetID);
+        const AudioPreload preload{
+            emitter->assetID,
+            emitter->streamClip,
+            emitter->streamClip && emitter->loop
+        };
+        if(seen.emplace(preload.id, preload.streaming, preload.loop).second) {
+            preloads.push_back(preload);
         }
     }
 
-    return clips;
+    return preloads;
+}
+
+bool SceneManager::AdvanceAudioPreload(const AudioPreload& preload) {
+    if(!preload.streaming) {
+        PreloadAudioClip(preload.id);
+        return true;
+    }
+
+    if(!p_context->p_audioNative) return true;
+
+    try {
+        const auto path = p_context->p_audioManager->GetStreamPath(preload.id);
+        if(!path.empty()) {
+            return p_context->p_audioNative->PrepareStream(path, preload.loop);
+        }
+
+        LYNX_WARNING_P(DEBUG_PREFIX, "Ruta vacía para el stream %u.", preload.id);
+    } catch(const std::exception& error) {
+        LYNX_WARNING_P(DEBUG_PREFIX, "No se pudo preparar el stream %u: %s",
+                       preload.id, error.what());
+    }
+
+    return true;
+}
+
+void SceneManager::ArmAudioAutoplay(const std::vector<Entity>& entities) {
+    if(entities.empty()) return;
+
+    auto* emitters = p_context->p_coordinator->getComponentArray<lynx::ecs::components::AudioEmitterComponent>();
+    if(!emitters) return;
+
+    for(const Entity entity : entities) {
+        if(auto* emitter = emitters->getData(entity)) {
+            emitter->playOnAwakePending = emitter->playOnAwake;
+        }
+    }
 }
 
 void SceneManager::PreloadAudioClip(lynx::resources::AssetID id) {

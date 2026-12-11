@@ -25,6 +25,8 @@ namespace lynx::engine::api {
 
             static void SetListener(Entity listener);
             static void SetEmitterVolume(Entity emitter, float volume);
+            static void SetEmitterPitch(Entity emitter, float semitones);
+            static void SetEmitterPlaybackRate(Entity emitter, float rate);
 
             static std::optional<lynx::audio::AudioChannelSlot> FindChannel(std::string_view name);
             static void SetEmitterChannel(Entity emitter, std::string_view name);
