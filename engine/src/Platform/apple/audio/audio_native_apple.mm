@@ -25,6 +25,11 @@
 namespace lynx::audio {
     namespace {
         constexpr uint32_t sampleRate = 48000;
+        constexpr auto framesPerBlock = AudioStreamBlock::frameCapacity;
+        constexpr unsigned streamTargetBlocks =
+            (3 * sampleRate + framesPerBlock - 1) / framesPerBlock;
+        constexpr unsigned streamRefillThreshold =
+            (sampleRate + framesPerBlock - 1) / framesPerBlock;
 
         struct StreamReadState {
             std::filesystem::path path;
@@ -280,9 +285,6 @@ namespace lynx::audio {
                 void UpdateStreams() override {
                     using namespace std::chrono_literals;
 
-                    constexpr unsigned refillThreshold = 2;
-                    constexpr unsigned blocksPerRequest = 4;
-
                     for(std::size_t index = 0; index < voices.size(); index++) {
                         auto& voice = voices[index];
                         if(!voice.stream) continue;
@@ -324,8 +326,8 @@ namespace lynx::audio {
                                 continue;
                             }
 
-                            if(!stream.eof && !stream.pending.valid() && queued <= refillThreshold) {
-                                RequestBlocks(stream, blocksPerRequest);
+                            if(!stream.eof && !stream.pending.valid() && queued <= streamRefillThreshold) {
+                                RequestBlocks(stream, streamTargetBlocks - queued);
                             }
                         }catch(const std::exception& error) {
                             LYNX_ERROR_P("AUDIO_NATIVE", "Fallo el sistema de streaming: %s", error.what());
@@ -348,7 +350,7 @@ namespace lynx::audio {
                     stream->source->path = std::move(path);
                     stream->source->loop = loop;
 
-                    RequestBlocks(*stream, 4);
+                    RequestBlocks(*stream, streamTargetBlocks);
                     return stream;
                 }
         };

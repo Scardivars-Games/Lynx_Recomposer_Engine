@@ -3,35 +3,50 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Uso: ./install-sdk-macos.sh [--debug | --release | --both] [carpeta-base]
+Uso: ./install-sdk-macos.sh [--debug | --release | --both] [--system-deps] [carpeta-base]
 
 Compila el SDK de Lynx Recomposer Engine para macOS con una dylib universal
 (arm64 y x86_64). Por defecto genera Debug y usa dist como carpeta base.
 Cada configuración se instala en LynxSDK-macOS-debug o LynxSDK-macOS-release.
 Requiere CMake 4.0 o superior, Xcode y su toolchain de Metal.
+--system-deps usa Assimp y FFmpeg instalados en el Mac para las herramientas.
 
 Opcional: LRE_SLANG_DIR puede apuntar a una distribución de Slang para
 macOS que contenga bin/slangc y sus bibliotecas.
 EOF
 }
 
-configurations=(Debug)
-case "${1:-}" in
-    -h|--help)
-        usage
-        exit 0
-        ;;
-    --debug)
-        shift
-        ;;
-    --release)
-        configurations=(Release)
-        shift
-        ;;
-    --both)
-        configurations=(Debug Release)
-        shift
-        ;;
+mode=
+system_deps=OFF
+bundled_deps=ON
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --debug|--release|--both)
+            if [[ -n "$mode" ]]; then
+                usage >&2
+                exit 2
+            fi
+            mode="$1"
+            ;;
+        --system-deps)
+            system_deps=ON
+            bundled_deps=OFF
+            ;;
+        *)
+            break
+            ;;
+    esac
+    shift
+done
+
+case "$mode" in
+    --release) configurations=(Release) ;;
+    --both) configurations=(Debug Release) ;;
+    *) configurations=(Debug) ;;
 esac
 
 if [[ $# -gt 1 || ( $# -eq 1 && ( -z "${1:-}" || "$1" == -* ) ) ]]; then
@@ -84,8 +99,9 @@ for configuration in "${configurations[@]}"; do
         -DLRE_ENGINE_STATIC=OFF \
         -DLRE_BUILD_GAME_PROJECT=OFF \
         -DLRE_BUILD_ENGINE_ASSETS=ON \
-        -DLRE_TOOLS_USE_BUNDLED_ASSIMP=ON \
-        -DLRE_TOOLS_USE_BUNDLED_FFMPEG=ON
+        -DLRE_TOOLS_USE_BUNDLED_ASSIMP="$bundled_deps" \
+        -DLRE_TOOLS_USE_BUNDLED_FFMPEG="$bundled_deps" \
+        -DLRE_TOOLS_REQUIRE_SYSTEM_DEPS="$system_deps"
 
     cmake --build "$build_dir" --target lre_workspace --parallel "$jobs"
     architectures="$(xcrun lipo -archs "$build_dir/engine/libLynxRecomposer.dylib")"

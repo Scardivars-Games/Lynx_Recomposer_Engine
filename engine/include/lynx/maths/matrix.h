@@ -1,10 +1,3 @@
-// Copyright (C) 2025, Scardivar's Games, Todos los derechos reservados.
-// Código basado en Ilusion's Engine (IlEn), desarrollado por Owen Daniel Fernández Chacón.
-// Este código es exclusivo para su uso dentro de proyectos relacionados con IlEn,
-// y debe ser acreditado cuando se use en otros proyectos de acuerdo con los términos
-// de la licencia. Si se distribuye el código, debe ser acreditado adecuadamente.
-
-//Módulo de matrices del Ilusion's (Game) Engine (IlEn).
 //Objetivo del módulo: Crear una implementación sencilla, fácil de leer y utilizar de matrices para el desarrollo de videojuego usando estándares modernos de programación en C++ (C++23)
 //TODO: Calculos usand SIMD para disminuir los ciclos de procesador. De momento no es urgente para los primeros proyectos del motor, pero es algo necesario a futuro.
 

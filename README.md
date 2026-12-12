@@ -64,11 +64,20 @@ The project configuration defines the app metadata, initial scene ID, window set
 ./install-sdk-macos.sh            # Debug (default)
 ./install-sdk-macos.sh --release  # Release
 ./install-sdk-macos.sh --both     # Debug and Release
+./install-sdk-macos.sh --system-deps  # Debug with system Assimp and FFmpeg
 ```
 
 The script builds a universal macOS engine library for arm64 and x86_64. It installs each configuration in its own directory, `dist/LynxSDK-macOS-debug/` or `dist/LynxSDK-macOS-release/`. Pass a base directory to override `dist`, for example `./install-sdk-macos.sh --both ~/SDKs`. The SDK includes the engine library, headers, host tools, component schema, asset manifest, and precompiled assets.
 
+For a local SDK build, use `--system-deps` with Assimp, FFmpeg and pkg-config installed on the build Mac. The host tools then depend on those installations. By default the SDK builds Assimp and FFmpeg from the bundled sources.
+
 To use the SDK from another CMake project, add its installation directory to `CMAKE_PREFIX_PATH`, call `find_package(LynxRecomposerEngine CONFIG REQUIRED)`, and link against `Lynx::Engine`. To include Slang in the SDK, set `LRE_SLANG_DIR` to a macOS Slang distribution containing `bin/slangc` and its libraries.
+
+## tvOS SDK
+
+`./install-sdk-tvos.sh` builds an optimized Release XCFramework for Apple TV and the tvOS Simulator. The default destination is `dist/LynxSDK-tvos-release/`. Use `--system-deps` for a local build with system Assimp and FFmpeg.
+
+In the consuming project, point `CMAKE_TOOLCHAIN_FILE` to the installed `toolchains/tvos.toolchain.cmake` and set `LynxRecomposerEngine_DIR` to the SDK's `lib/cmake/LynxRecomposerEngine` directory. Select `PLATFORM=TV64` for Apple TV or `PLATFORM=SIMULATOR` for the simulator.
 
 ## Tests and benchmark
 
@@ -93,6 +102,8 @@ cmake --build build/physics-benchmark --target lre_physics_broadphase_benchmark
 ## License and upstream development
 
 Owen Daniel Fernández Chacón adopted the MIT License for Lynx Recomposer Engine on **November 22, 2026**. The license covers all original engine code, assets, and documentation created before, on, or after that date. It also covers the original code and assets in **Lynx Test Project**, which is distributed with the engine. Third-party code and assets retain their respective licenses. [MIT License](LICENSE)
+
+The original built-in assets in [`engine/project_data/assets/`](engine/project_data/assets/), including the predefined models, materials, shaders, and textures, are distributed under the [MIT License](LICENSE).
 
 You may use, modify, and distribute the MIT-licensed material, including commercially. Keep the copyright and permission notices with any copies or substantial portions you distribute.
 

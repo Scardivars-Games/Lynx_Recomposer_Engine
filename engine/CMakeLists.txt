@@ -512,6 +512,10 @@ if(NOT LRE_ENGINE_XCFRAMEWORK)
         install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../toolchains/ios.toolchain.cmake"
             DESTINATION toolchains
         )
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
+        install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../toolchains/tvos.toolchain.cmake"
+            DESTINATION toolchains
+        )
     endif()
 
     install(EXPORT LynxRecomposerEngineTargets 
